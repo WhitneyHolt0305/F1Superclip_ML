@@ -2621,7 +2621,10 @@ f1_scree = pd.DataFrame({
 
 print(f1_scree.head(10).round(3).to_string(index=False))
 
-(
+k_80 = int(np.searchsorted(f1_scree["cumulative_variance"], 0.80) + 1)
+print(f"Components needed for 80% of predictor variance: {k_80}")
+
+scree_plot = (
     ggplot(f1_scree, aes(x="component", y="variance_explained"))
     + geom_line()
     + geom_point()
@@ -2631,8 +2634,7 @@ print(f1_scree.head(10).round(3).to_string(index=False))
         y="Proportion of predictor variance explained",
     )
 )
-k_80 = int(np.searchsorted(f1_scree["cumulative_variance"], 0.80) + 1)
-print(f"Components needed for 80% of predictor variance: {k_80}")
+scree_plot.show()
 ```
 
 Results:
