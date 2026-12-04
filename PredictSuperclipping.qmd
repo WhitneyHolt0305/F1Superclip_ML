@@ -2864,3 +2864,40 @@ print(f"\nBest model by CV accuracy: {best_row['Model']}")
 - **Elastic net** had the highest CV accuracy (0.8288), but the logistic models are basically tied. Plain logistic, ridge, LASSO, and elastic net all fall between 0.8286 and 0.8288. That gap is far smaller than the fold-to-fold spread (about 0.006).
 - The Bayesian hierarchical model had the best validation accuracy (0.8145), but it was not cross-validated because one fit takes about 2 hours. So it can't be fairly compared on CV.
 - **Our best model so far is the Bayesian hierarchical model.** Elastic net had the highest CV accuracy by a tiny margin, but all the logistic models are effectively tied. The Bayesian model had the best validation accuracy (0.8145) and gives a separate estimate for each driver and track, which is what teams need for specific advice. Its downside is speed (about 2 hours per fit), which is why it was not cross-validated.
+
+
+# Abu Dhabi - Yas Marina | Demo
+
+### Only For Lenghts (Not For Superclip Results)
+```{python}
+sessions_2025 = get_openf1('sessions?year=2025&session_name=Race')
+yas_key = (sessions_2025
+    .filter(pl.col('circuit_short_name').str.contains('Yas'))
+    ['session_key'][0])
+
+yas_laps = []
+for num in [1, 4, 16, 63, 81]: ## just a few drivers will be enough
+    car_laps = get_driver_laps(yas_key, num)
+    if car_laps is not None:
+        yas_laps.append(find_straights(car_laps))
+
+yas_all = pl.concat(yas_laps).filter(~pl.col('pit_out_lap').fill_null(False))
+
+## Typical length of each straight - keep straights that show up on most laps
+yas_lenghts = (yas_all
+    .group_by('straight_num')
+    .agg(
+        straight_m = pl.col('length_m').median(),
+        start_m = pl.col('start_m').median(), ## where on the lap it starts
+        n = pl.len()
+    )
+    .filter(pl.col('n') >= 0.8 * pl.col('n').max())
+    .sort('straight_num')
+)
+print(yas_lenghts)
+yas_lenghts.write_parquet(OUT_DIR / 'yas_mariana_straights.parquet')
+```
+
+## Prediction Code
+
+You can find the Before predition (prediction without practice and qualifying data) in the BayesianModelFit.qmd file. This is so it won't take so long to run.
