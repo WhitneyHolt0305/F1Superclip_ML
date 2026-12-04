@@ -1,0 +1,241 @@
+---
+title: "F1 Superclipping — Bayesian Model Test Results"
+author: "Jake Hough"
+format: html
+---
+
+## Load and clean the saved data
+
+```{python}
+import time
+from copy import deepcopy
+from pathlib import Path
+
+import arviz as az
+import bambi as bmb
+import numpy as np
+import pandas as pd
+import polars as pl
+
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    precision_score,
+    recall_score,
+)
+from sklearn.model_selection import StratifiedGroupKFold
+
+model_columns = [
+    "superclip", "straight_m", "lap", "driver", "event", "session"
+]
+numeric_columns = ["straight_m", "lap"]
+
+straights = (
+    pl.read_parquet(Path("data/processed/straights_2026.parquet"))
+    .filter(pl.col("straight_m") <= 2000)
+    .select(model_columns)
+)
+
+cv_data = pd.DataFrame(straights.to_dict(as_series=False))
+
+for column in ["superclip", *numeric_columns]:
+    cv_data[column] = pd.to_numeric(cv_data[column], errors="coerce")
+
+cv_data = (
+    cv_data.replace([np.inf, -np.inf], np.nan)
+    .dropna()
+    .reset_index(drop=True)
+    .copy()
+)
+
+if set(cv_data["superclip"].unique()) != {0, 1}:
+    raise ValueError("Expected both superclip labels, coded as 0 and 1.")
+
+cv_data["superclip"] = cv_data["superclip"].astype(int)
+cv_data["driver"] = cv_data["driver"].astype(str)
+cv_data["event"] = cv_data["event"].astype(str)
+
+cv_data["driver_session"] = (
+    cv_data.groupby(["event", "session", "driver"], sort=False).ngroup()
+)
+```
+
+## Recreate the original development and test split
+
+```{python}
+holdout = StratifiedGroupKFold(
+    n_splits=5,
+    shuffle=True,
+    random_state=42,
+)
+
+train_idx, test_idx = next(holdout.split(
+    cv_data,
+    y=cv_data["superclip"],
+    groups=cv_data["driver_session"],
+))
+
+development_data = cv_data.iloc[train_idx].reset_index(drop=True)
+reserved_test_data = cv_data.iloc[test_idx].reset_index(drop=True)
+
+assert set(development_data["driver_session"]).isdisjoint(
+    reserved_test_data["driver_session"]
+)
+
+print(f"Development straights: {len(development_data):,}")
+print(f"Test straights: {len(reserved_test_data):,}")
+```
+
+## Define the Bayesian model
+
+```{python}
+better_priors = {
+    "Intercept": bmb.Prior("Normal", mu=0, sigma=1),
+    "straight_m_z": bmb.Prior("Normal", mu=0, sigma=0.75),
+    "lap_z": bmb.Prior("Normal", mu=0, sigma=0.75),
+    "1|driver": bmb.Prior(
+        "Normal",
+        mu=0,
+        sigma=bmb.Prior("HalfNormal", sigma=0.5),
+    ),
+    "1|event": bmb.Prior(
+        "Normal",
+        mu=0,
+        sigma=bmb.Prior("HalfNormal", sigma=1),
+    ),
+}
+
+bayes_formula = "superclip ~ straight_m_z + lap_z + (1|driver) + (1|event)"
+
+
+def add_z_scores(fit_rows, prediction_rows):
+    fit_rows = fit_rows.reset_index(drop=True).copy()
+    prediction_rows = prediction_rows.reset_index(drop=True).copy()
+
+    means = fit_rows[numeric_columns].mean()
+    stds = fit_rows[numeric_columns].std()
+
+    for col in numeric_columns:
+        fit_rows[f"{col}_z"] = (fit_rows[col] - means[col]) / stds[col]
+        prediction_rows[f"{col}_z"] = (
+            (prediction_rows[col] - means[col]) / stds[col]
+        )
+
+    return fit_rows, prediction_rows
+
+
+bayes_fit_rows, bayes_test_rows = add_z_scores(
+    development_data, reserved_test_data
+)
+
+bayes_model = bmb.Model(
+    bayes_formula,
+    data=bayes_fit_rows,
+    family="bernoulli",
+    priors=deepcopy(better_priors),
+)
+```
+
+## Fit once or load the saved fit
+
+```{python}
+bayes_cache = Path("data") / "bayes_fit_development_split.nc"
+split_key = (
+    f"{len(development_data)}-"
+    f"{int(development_data['driver_session'].sum())}"
+)
+
+bayes_fitted = None
+
+if bayes_cache.exists():
+    cached = az.from_netcdf(bayes_cache)
+    if cached.posterior.attrs.get("split_key") == split_key:
+        bayes_fitted = cached
+        bayes_fit_seconds = float(cached.posterior.attrs["fit_seconds"])
+        bayes_model.build()
+        print("Loaded saved Bayesian fit for the development split.")
+
+if bayes_fitted is None:
+    start = time.perf_counter()
+
+    bayes_fitted = bayes_model.fit(
+        draws=1000,
+        tune=1000,
+        chains=4,
+        cores=1,
+        target_accept=0.90,
+        random_seed=500,
+    )
+
+    bayes_fit_seconds = time.perf_counter() - start
+    bayes_fitted.posterior.attrs["split_key"] = split_key
+    bayes_fitted.posterior.attrs["fit_seconds"] = bayes_fit_seconds
+
+    bayes_cache.parent.mkdir(parents=True, exist_ok=True)
+    bayes_fitted.to_netcdf(bayes_cache)
+```
+
+## Check the fit and summarize the parameters
+
+```{python}
+bayes_divergences = int(bayes_fitted.sample_stats["diverging"].sum().item())
+bayes_diag = az.summary(bayes_fitted, kind="diagnostics")
+
+print(f"Fit time: {bayes_fit_seconds:.1f} seconds")
+print(f"Divergences: {bayes_divergences}")
+print(f"Largest R-hat: {bayes_diag['r_hat'].max():.3f}  (want below 1.01)")
+print(f"Smallest bulk ESS: {bayes_diag['ess_bulk'].min():.0f}  (want above 400)")
+print(f"Smallest tail ESS: {bayes_diag['ess_tail'].min():.0f}  (want above 400)")
+
+print("\nMain parameters:")
+print(az.summary(
+    bayes_fitted,
+    var_names=[
+        "Intercept",
+        "straight_m_z",
+        "lap_z",
+        "1|driver_sigma",
+        "1|event_sigma",
+    ],
+).round(3))
+```
+
+## Predict and score the reserved test set
+
+```{python}
+cutoff_prob = 0.45
+
+bayes_test_prediction = bayes_model.predict(
+    bayes_fitted,
+    data=bayes_test_rows,
+    kind="response_params",
+    sample_new_groups=True,
+    inplace=False,
+)
+
+bayes_test_prob = (
+    bayes_test_prediction.posterior["p"]
+    .mean(dim=("chain", "draw"))
+    .to_numpy()
+)
+
+y_test = reserved_test_data["superclip"].to_numpy()
+bayes_test_class = (bayes_test_prob >= cutoff_prob).astype(int)
+
+_, false_alarms, missed_superclips, _ = confusion_matrix(
+    y_test, bayes_test_class, labels=[0, 1]
+).ravel()
+
+bayes_test_table = pd.DataFrame([{
+    "Model": "Bayesian hierarchical",
+    "Cutoff": cutoff_prob,
+    "Test_accuracy": accuracy_score(y_test, bayes_test_class),
+    "Precision": precision_score(y_test, bayes_test_class, zero_division=0),
+    "Recall": recall_score(y_test, bayes_test_class, zero_division=0),
+    "False_alarms": int(false_alarms),
+    "Missed_superclips": int(missed_superclips),
+    "Fit_seconds": bayes_fit_seconds,
+}])
+
+print(bayes_test_table.round(4).to_string(index=False))
+```

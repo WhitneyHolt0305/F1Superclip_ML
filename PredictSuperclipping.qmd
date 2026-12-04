@@ -884,6 +884,7 @@ We standardized straight length and lap, then set tighter priors. Tracks get mor
 This section prepares the data needed to predict whether a straight will show detected superclipping. We keep the outcome, straight length, lap number, driver, event, and session, then remove rows with missing or infinite values. We also check that the outcome contains both 0 and 1 and format the driver and event variables as categories.
 
 We divide the data into approximately 80% training data and 20% testing data. The split keeps all observations from the same driver within the same event and session together, while attempting to preserve the proportion of superclipping outcomes. This reduces information leakage because related observations from a driver’s race cannot appear in both sets. The training data will be used to fit the model and select a prediction cutoff, while the test data will be reserved for the final evaluation.
+
 ```{python}
 from copy import deepcopy
 from sklearn.metrics import (
