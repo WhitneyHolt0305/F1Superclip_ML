@@ -2760,13 +2760,12 @@ for component in f1_loadings.columns[:3]:
 ```
 
 ### Overall findings:
-- I applied PCA to straight length, lap number, and the encoded driver and event predictors using the same preprocessing as our penalized models. The first component explained 3.5% of predictor variance, it took 10 components to reach 30.7% of predictor variance, and 31 components were needed to reach 80%. 
-- PC1 was primarily driven by straight_m with a loadings value of 0.529.
-- PC2 was driven by the Interlagos (0.528) event the driver CAM (0.397).
-- PC3 was driven by the Mexico city event and multiple drivers.
-- The gradual decline in explained variance suggests that PCA offers limited dimensionality reduction for our predictor matrix
-- In Milestone 21, we can test whether that reduction preserves predictive performance using the same grouped cross-validation as our logistic models.
-- **Is PCA the right approach? No.** Only 2 of our predictors are numbers (straight length and lap). The rest are driver and track dummies. PCA blends these into mixed components (like "Interlagos + CAM"), so we can no longer see which driver or track affects superclipping. Since our goal is per-driver and per-track advice for teams, PCA hides the information we need most.
+- I applied PCA to straight length, lap number, and the encoded driver and event predictors using the same preprocessing as our penalized models. The first component explained 3.3% of predictor variance, 10 components reached 28.9%, and 33 of 47 components were needed to reach 80%.
+- PC1 was mainly straight length (0.592), along with Las Vegas and Monza. This one makes some sense: those are tracks with long straights.
+- PC2 mixed drivers and tracks (LIN, BOT, CAM, Lusail, Shanghai). It has no clear meaning.
+- PC3 also mixed tracks, drivers, and lap number (Mexico City, Zandvoort, NOR, lap). It has no clear meaning either.
+- The scree plot has no elbow, so PCA gives very little dimension reduction.
+- **Is PCA the right approach? No.** Only 2 of our predictors are numbers. The rest are driver and track dummies. PCA blends these into mixed components, so we can no longer see which driver or track affects superclipping. Since our goal is per-driver and per-track advice for teams, PCA hides the information we need most.
 
 # Milestone 21: Principal Component Regression
 
@@ -2790,7 +2789,7 @@ pcr_pipeline = Pipeline([
 pcr_pipeline.set_params(pca__svd_solver="full")
 
 # Try different numbers of components and let CV pick
-component_values = sorted({1, 2, 3, 5, 10, 20, k_80, 40, len(feature_names)})
+component_values = sorted({1, 2, 3, 5, 10, 20, k_80, 40, 45})
 
 pcr_search = GridSearchCV(
     pcr_pipeline,
@@ -2859,8 +2858,9 @@ print(f"\nBest model by CV accuracy: {best_row['Model']}")
 
 ## Results and Best Model So Far
 
-- CV picked **___** components out of ___. PCR's mean CV accuracy was **___**.
-- The best model by CV accuracy was **___** at **___**. PCR came in at ___.
-- PCR [did / did not] beat the penalized models. Even if it scored close, its components are hard to explain, so it is less useful for per-driver and per-track advice.
-- The Bayesian hierarchical model was not cross-validated (it is slow to refit 5 times), so it is compared only on the single validation split.
-- **Our best model so far is ___** because ___.
+- CV picked **40** of 47 components. PCR's mean CV accuracy was **0.783**.
+- PCR did worse than every other model. The logistic models all scored about **0.829** CV accuracy, so PCR lost about 4.5 percentage points. It also missed more superclips on the validation set (2,093 vs. about 1,830).
+- Accuracy kept rising as we added components. This means the "small" components still carry useful information, so cutting them hurts predictions.
+- **Elastic net** had the highest CV accuracy (0.8288), but the logistic models are basically tied. Plain logistic, ridge, LASSO, and elastic net all fall between 0.8286 and 0.8288. That gap is far smaller than the fold-to-fold spread (about 0.006).
+- The Bayesian hierarchical model had the best validation accuracy (0.8145), but it was not cross-validated because one fit takes about 2 hours. So it can't be fairly compared on CV.
+- **Our best model so far is elastic net**, by a very small margin. Because the logistic models are effectively tied, a simpler model like ridge or plain logistic would work just as well. PCR is clearly the weakest and is not a good fit for this project.
