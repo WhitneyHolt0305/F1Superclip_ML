@@ -2759,31 +2759,108 @@ for component in f1_loadings.columns[:3]:
     print(top_loadings.round(3).to_string())
 ```
 
-Overall findings:
+### Overall findings:
 - I applied PCA to straight length, lap number, and the encoded driver and event predictors using the same preprocessing as our penalized models. The first component explained 3.5% of predictor variance, it took 10 components to reach 30.7% of predictor variance, and 31 components were needed to reach 80%. 
 - PC1 was primarily driven by straight_m with a loadings value of 0.529.
 - PC2 was driven by the Interlagos (0.528) event the driver CAM (0.397).
 - PC3 was driven by the Mexico city event and multiple drivers.
 - The gradual decline in explained variance suggests that PCA offers limited dimensionality reduction for our predictor matrix
 - In Milestone 21, we can test whether that reduction preserves predictive performance using the same grouped cross-validation as our logistic models.
+- **Is PCA the right approach? No.** Only 2 of our predictors are numbers (straight length and lap). The rest are driver and track dummies. PCA blends these into mixed components (like "Interlagos + CAM"), so we can no longer see which driver or track affects superclipping. Since our goal is per-driver and per-track advice for teams, PCA hides the information we need most.
 
 # Milestone 21: Principal Component Regression
 
-We used principal component scores as predictors in a logistic regression because detected superclipping is a binary outcome. We selected the number of components in Milestone 20 based on the 80% explained-variance threshold. We fit the encoder, scaler, PCA, and logistic regression on the fitting set, then evaluated the model on the held-out validation set.
+We used principal component scores as predictors in a logistic regression, since superclipping is a yes/no outcome. We let grouped cross-validation pick the number of components, the same way we picked C for ridge, LASSO, and elastic net. All models are scored with our 0.45 cutoff from Milestone 17.
 
+## Tune PCR with Cross-Validation
 ```{python}
-pcr_best = Pipeline([
+import time
+from sklearn.model_selection import GridSearchCV, cross_val_score
+
+# Rebuild the same grouped CV folds used for the penalized models
+groups_fit = fit_data["driver_session"].to_numpy()
+cv_splits = list(StratifiedGroupKFold(
+    n_splits=5, shuffle=True, random_state=45
+).split(X_fit, y_fit, groups_fit))
+
+pcr_pipeline = Pipeline([
     *clone(f1_pca).steps,
     ("classification", clone(baseline_model.named_steps["classification"])),
 ])
-pcr_best.set_params(pca__n_components=k_80, pca__svd_solver="full")
+pcr_pipeline.set_params(pca__svd_solver="full")
 
+# Try different numbers of components and let CV pick
+component_values = sorted({1, 2, 3, 5, 10, 20, k_80, 40, len(feature_names)})
+
+pcr_search = GridSearchCV(
+    pcr_pipeline,
+    param_grid={"pca__n_components": component_values},
+    scoring=cutoff_accuracy,
+    cv=cv_splits,
+    n_jobs=1,
+    refit=True,
+)
+
+start = time.perf_counter()
 with threadpool_limits(limits=1):
-    pcr_best.fit(X_fit, y_fit)
-    pcr_validation_accuracy = cutoff_accuracy(pcr_best, X_validation, y_validation)
+    pcr_search.fit(X_fit, y_fit)
+pcr_search_seconds = time.perf_counter() - start
 
-print(f"Components used: {k_80} of {len(feature_names)}")
-print(f"PCR validation accuracy: {pcr_validation_accuracy:.2%}")
+pcr_best = pcr_search.best_estimator_
+pcr_best_k = pcr_search.best_params_["pca__n_components"]
+pcr_validation_prob = pcr_best.predict_proba(X_validation)[:, 1]
+
+print(f"Best number of components: {pcr_best_k} of {len(feature_names)}")
+print(f"Mean CV accuracy: {pcr_search.best_score_:.4f}")
+
+# CV accuracy for each number of components tried
+pcr_cv_results = pd.DataFrame({
+    "Components": pcr_search.cv_results_["param_pca__n_components"],
+    "Mean_CV_accuracy": pcr_search.cv_results_["mean_test_score"],
+    "SD_across_folds": pcr_search.cv_results_["std_test_score"],
+})
+print(pcr_cv_results.round(4).to_string(index=False))
 ```
 
-We fit a logistic regression model using the first 31 principal components, which explained approximately 80% of the predictor variance. At the 0.45 classification cutoff, the model achieved 74.57% accuracy on the held-out validation set. PCR reduced the input from 44 encoded predictor columns to 31 components, about a 30% reduction. This shows that we could reduce the number of inputs, although retaining 80% of the predictor variance still required most of the components.
+## Final Model Comparison
+```{python}
+# Add PCR to the existing comparison table
+pcr_row = evaluate_probabilities("PCR", y_validation, pcr_validation_prob)
+pcr_row.pop("Cutoff")
+pcr_row.update({
+    "Settings": f"{pcr_best_k} components",
+    "Fit_or_search_seconds": pcr_search_seconds,
+    "Time_type": "CV search + refit",
+    "Nonzero_slopes": f"{pcr_best_k} PC slopes",
+})
+final_table = pd.concat([combined_table, pd.DataFrame([pcr_row])],
+                        ignore_index=True)
+
+# Cross-validated accuracy on the same folds for every model
+baseline_cv = cross_val_score(
+    clone(baseline_model), X_fit, y_fit,
+    cv=cv_splits, scoring=cutoff_accuracy
+).mean()
+
+final_table["Mean_CV_accuracy"] = [
+    baseline_cv,
+    ridge_search.best_score_,
+    lasso_search.best_score_,
+    elastic_search.best_score_,
+    np.nan,  # Bayesian model was not cross-validated
+    pcr_search.best_score_,
+]
+
+print(final_table.round(4).to_string(index=False))
+
+best_row = final_table.loc[final_table["Mean_CV_accuracy"].idxmax()]
+print(f"\nBest model by CV accuracy: {best_row['Model']}")
+```
+
+## Results and Best Model So Far
+
+- CV picked **___** components out of ___. PCR's mean CV accuracy was **___**.
+- The best model by CV accuracy was **___** at **___**. PCR came in at ___.
+- PCR [did / did not] beat the penalized models. Even if it scored close, its components are hard to explain, so it is less useful for per-driver and per-track advice.
+- The Bayesian hierarchical model was not cross-validated (it is slow to refit 5 times), so it is compared only on the single validation split.
+- **Our best model so far is ___** because ___.
