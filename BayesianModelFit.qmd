@@ -239,3 +239,69 @@ bayes_test_table = pd.DataFrame([{
 
 print(bayes_test_table.round(4).to_string(index=False))
 ```
+
+
+
+# Abu Dhabi Demo | BEFORE Prediction (No Yas Marina Data)
+
+```{python}
+from PredictSuperclipping.qmd import yas_lenghts
+yas_lenghts = pd.read_parquet(Path('data/processed/yas_marina_straights.parquet'))
+
+demo_drivers = ['VER', 'NOR', 'LEC'] ## changing to our 2-3 drivers
+race_laps = range(2, 58) ## 58-lap race - data skips lap 1 and last lap
+yas_event = 'Yas Marina Circuit'
+
+assert yas_event not in set(development_data['event'])
+missing = set(demo_drivers) - set(development_data['driver'])
+if missing:
+    print(f'Not in training data (treated as new drivers): {missing}')
+
+## One row per driver, per straight, per lap
+yas_rows = pd.DataFrame(
+    [(d, int(s), float(m), lap)
+    for d in demo_drivers
+    for s, m in zip(yas_lenghts['straight_num'], yas_lenghts['straight_m'])
+    for lap in race_laps],
+    columns=['driver', 'straight_num', 'straight_m', 'lap],']
+)
+yas_rows['event'] = yas_event
+yas_rows['session'] = 'Race'
+
+## Scale with same averages the model was fit with
+_, yas_rows = add_z_scores(development_data, yas_rows)
+
+yas_pred = bayes_model.predict(
+    bayes_fitted,
+    data=yas_rows,
+    kind='response_params',
+    sample_new_groups=True, ## lets the model handle a track it hasn't seen
+    inplace=False,
+)
+
+## p_draws - one row per straight-lap, one column per posterior draw
+p_draws = yas_pred.posterior['p'].stack(sample=('chain', 'draw')).to_numpy()
+yas_rows['prob'] = p_draws.mean(axis=1)
+yas_rows['predicted_superclip'] = (yas_rows['prob'] >= cutoff_prob).astype(int)
+
+## Summary - average chance per driver per straight, with a 90% range
+summary = []
+for (driver, straight), idx in yas_rows.groupby(['driver', 'straight_num']).indices.items():
+    avg = p_draws[idx].mean(axis=0)
+    summary.append({
+        'driver': driver,
+        'straight_num': straight,
+        'straight_m': round(yas_rows.loc[idx[0], 'straight_m']),
+        'chance': avg.mean(),
+        'low_90': np.quantile(avg, 0.05),
+        'high_90': np.quantile(avg, 0.95),
+    })
+yas_before = pd.DataFrame(summary)
+print(yas_before.round(3).to_string(index=False))
+
+## Lock in the results before quali
+yas_before.to_csv(Path('data/processed/yas_before.csv'), index=False)
+yas_rows.drop(columns=['straight_m_z', 'lap_z']).to_csv(
+    Path('data/processed/yas_before_by_lap.csv'), index=False
+)
+```
