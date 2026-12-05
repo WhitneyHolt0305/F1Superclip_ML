@@ -245,6 +245,8 @@ print(bayes_test_table.round(4).to_string(index=False))
 # Abu Dhabi Demo | BEFORE Prediction (No Yas Marina Data)
 
 ```{python}
+
+
 from PredictSuperclipping.qmd import yas_lenghts
 yas_lenghts = pd.read_parquet(Path('data/processed/yas_marina_straights.parquet'))
 
@@ -373,7 +375,7 @@ ax.plot(
 )
 
 point_indices = np.searchsorted(lengths, [short, long])
-for index, offset in zip(point_indices, [(10, -20), (-10, 14)]):
+for index, offset in zip(point_indices, [(0, 12), (-10, 14)]):
     length, probability = lengths[index], mean_prob[index]
     ax.scatter(length, probability, color=red, zorder=3)
     ax.annotate(
