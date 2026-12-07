@@ -187,17 +187,35 @@ print(f"Largest R-hat: {bayes_diag['r_hat'].max():.3f}  (want below 1.01)")
 print(f"Smallest bulk ESS: {bayes_diag['ess_bulk'].min():.0f}  (want above 400)")
 print(f"Smallest tail ESS: {bayes_diag['ess_tail'].min():.0f}  (want above 400)")
 
-print("\nMain parameters:")
-print(az.summary(
+parameter_names = [
+    "Intercept",
+    "straight_m_z",
+    "lap_z",
+    "1|driver_sigma",
+    "1|event_sigma",
+]
+
+# Start with the same parameter summary.
+parameter_summary = az.summary(
     bayes_fitted,
-    var_names=[
-        "Intercept",
-        "straight_m_z",
-        "lap_z",
-        "1|driver_sigma",
-        "1|event_sigma",
-    ],
-).round(3))
+    var_names=parameter_names,
+)
+
+posterior = bayes_fitted.posterior
+
+for name in parameter_names:
+    draws = posterior[name].to_numpy().reshape(-1)
+    lower, upper = np.quantile(draws, [0.025, 0.975])
+
+    parameter_summary.loc[name, "eti95_lb"] = lower
+    parameter_summary.loc[name, "eti95_ub"] = upper
+
+parameter_summary = parameter_summary.drop(
+    columns=["eti89_lb", "eti89_ub"], errors="ignore"
+)
+
+print("\nMain parameters with 95% equal-tailed credible intervals:")
+print(parameter_summary.round(3))
 ```
 
 ## Predict and score the reserved test set
@@ -418,3 +436,107 @@ print(
     f"({difference:+.1f} percentage points)."
 )
 ```
+
+# Horizontal bar chart for comparision
+
+```{python}
+import matplotlib.pyplot as plt
+from matplotlib.ticker import PercentFormatter
+
+models = [
+    "Bayesian hierarchical",
+    "Ordinary logistic",
+    "Ridge",
+    "Elastic net",
+    "LASSO",
+    "PCA + logistic",
+]
+accuracy = [81.45, 81.41, 81.35, 81.35, 81.34, 75.73]
+
+red = "#BD2535"
+navy = "#18263A"
+gray = "#8291A3"
+blue = "#226cc7"
+colors = [red, navy, gray, gray, gray, blue]
+
+fig, ax = plt.subplots(figsize=(9, 4.5), layout="constrained")
+bars = ax.barh(models, accuracy, color=colors, height=0.58)
+ax.invert_yaxis()
+
+ax.bar_label(
+    bars,
+    labels=[f"{value:.2f}%" for value in accuracy],
+    padding=6,
+    fontsize=11,
+    color=navy,
+)
+```
+
+```{python}
+ax.set_title("Five models were nearly tied on validation accuracy",
+             loc="left", fontweight="bold", pad=14)
+ax.set_xlabel("Held-out validation accuracy at a 0.45 cutoff")
+ax.set_xlim(0, 100)
+ax.set_xticks(range(0, 101, 20))
+ax.xaxis.set_major_formatter(PercentFormatter(100, decimals=0))
+ax.set_axisbelow(True)
+ax.grid(axis="x", alpha=0.22)
+ax.spines[["top", "right", "left"]].set_visible(False)
+ax.tick_params(axis="y", length=0)
+
+plt.show()
+```
+
+# Dot-and-interval plot for driver and event variation
+
+```{python}
+import matplotlib.pyplot as plt
+
+group_parameters = ["1|driver_sigma", "1|event_sigma"]
+
+means = [
+    posterior[name].mean(dim=("chain", "draw")).item()
+    for name in group_parameters
+]
+lower = parameter_summary.loc[group_parameters, "eti95_lb"].to_list()
+upper = parameter_summary.loc[group_parameters, "eti95_ub"].to_list()
+
+fig, ax = plt.subplots(figsize=(9, 3.1), layout="constrained")
+
+for y, (mean, lo, hi) in enumerate(zip(means, lower, upper)):
+    ax.errorbar(
+        mean, y,
+        xerr=[[mean - lo], [hi - mean]],
+        fmt="o",
+        color="#BD2535",
+        markersize=8,
+        elinewidth=2.5,
+        capsize=5,
+        zorder=3,
+    )
+    ax.annotate(
+        f"{mean:.2f}  [{lo:.2f}, {hi:.2f}]",
+        (hi, y),
+        xytext=(9, 0),
+        textcoords="offset points",
+        va="center",
+        fontsize=11,
+        color="#18263A",
+    )
+
+ax.set_yticks(range(len(groups)), groups)
+ax.set_ylim(1.55, -0.55)
+ax.set_xlim(0, 1.95)
+ax.set_xticks([0, 0.5, 1.0, 1.5])
+ax.set_title("Baseline flag risk varied more by circuit than by driver",
+             loc="left", fontweight="bold", pad=14)
+ax.set_xlabel("Between-group SD in baseline log-odds · 95% credible intervals")
+ax.set_axisbelow(True)
+ax.grid(axis="x", alpha=0.22)
+ax.spines[["top", "right", "left"]].set_visible(False)
+ax.tick_params(axis="y", length=0)
+
+fig.savefig("F1_Driver_Circuit_Intervals.png", dpi=300, facecolor="white")
+plt.show()
+```
+
