@@ -539,3 +539,11 @@ fig.savefig("F1_Driver_Circuit_Intervals.png", dpi=300, facecolor="white")
 plt.show()
 ```
 
+**What the BEFORE prediction shows**
+
+- The model has never seen Yas Marina. It predicts from straight length, lap, and what it learned at other tracks.
+- Straight 3 (the 932 m back straight) is about a 91–92% chance of superclipping per lap for LEC, NOR, and VER.
+- Short straights (250–384 m) are only about 11–24%.e
+- The three drivers are almost the same. At a new track, straight length matters far more than the driver.
+- The uncertainty ranges are wide, especially on short straights. This is the model being honest that it hasn't seen this track.
+- *Limit:* the fit checks are slightly off (largest R-hat 1.012, smallest bulk ESS 269), mostly on the intercept, which the model leans on for a new trackė
