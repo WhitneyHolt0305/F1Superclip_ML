@@ -326,6 +326,33 @@ if not Path('data/processed/yas_before.csv').exists():
 
 **2. The bar chart is split across two chunks.** When you render the file, the chart will show up without its title and labels. To fix it, delete these two lines between the two bar chart chunks so they become one chunk:
 
+# visual color palette 
+
+```{python}
+CHARCOAL = "#1F1F1F"
+WHITE = "#F5F7FA"
+GRID = "#454B53"
+BLUE = "#59C9FF"
+PAPAYA = "#FFAA4C"
+
+def style_f1_chart(fig, ax, grid_axis):
+    fig.set_facecolor(CHARCOAL)
+    ax.set_facecolor(CHARCOAL)
+    ax.title.set_color(WHITE)
+    ax.xaxis.label.set_color(WHITE)
+    ax.yaxis.label.set_color(WHITE)
+    ax.tick_params(axis="both", colors=WHITE)
+
+    for label in ax.texts:
+        label.set_color(WHITE)
+
+    for spine in ax.spines.values():
+        spine.set_color(GRID)
+
+    ax.set_axisbelow(True)
+    ax.grid(axis=grid_axis, color=GRID, alpha=0.65, linewidth=0.7)
+```
+
 
 # predicted probability curve against straight length in meters visual
 
@@ -382,7 +409,7 @@ upper = interval.isel(quantile=1).to_numpy()
 
 # Make a slide-ready figure.
 fig, ax = plt.subplots(figsize=(9, 5))
-red = "#BD2535"
+red = PAPAYA
 
 ax.fill_between(
     lengths, lower, upper,
@@ -422,8 +449,19 @@ ax.set(
 ax.yaxis.set_major_formatter(PercentFormatter(1))
 ax.grid(axis="y", alpha=0.2)
 ax.legend(loc="upper left", frameon=False)
+style_f1_chart(fig, ax, grid_axis="y")
+
+# Recolor the main heading and the legend.
+fig.texts[0].set_color(WHITE)
+for label in ax.get_legend().get_texts():
+    label.set_color(WHITE)
 fig.tight_layout()
-fig.savefig("Bayesian_Straight_Length_Curve.png", dpi=300, bbox_inches="tight")
+fig.savefig(
+    "Bayesian_Straight_Length_Curve_Dark.png",
+    dpi=300,
+    bbox_inches="tight",
+    facecolor=CHARCOAL,
+)
 plt.show()
 
 # Print the exact values to use in your speaker notes.
@@ -532,7 +570,7 @@ for y, (mean, lo, hi) in enumerate(zip(means, lower, upper)):
         mean, y,
         xerr=[[mean - lo], [hi - mean]],
         fmt="o",
-        color="#BD2535",
+        color=[BLUE, PAPAYA][y],
         markersize=8,
         elinewidth=2.5,
         capsize=5,
@@ -562,7 +600,17 @@ ax.grid(axis="x", alpha=0.22)
 ax.spines[["top", "right", "left"]].set_visible(False)
 ax.tick_params(axis="y", length=0)
 
-fig.savefig("F1_Driver_Circuit_Intervals.png", dpi=300, facecolor="white")
+style_f1_chart(fig, ax, grid_axis="x")
+
+for label, color in zip(ax.get_yticklabels(), [BLUE, PAPAYA]):
+    label.set_color(color)
+    label.set_fontweight("bold")
+
+fig.savefig(
+    "F1_Driver_Circuit_Intervals_Dark.png",
+    dpi=300,
+    facecolor=CHARCOAL,
+)
 plt.show()
 ```
 
