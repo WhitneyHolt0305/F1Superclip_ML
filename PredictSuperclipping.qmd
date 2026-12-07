@@ -354,6 +354,51 @@ track_rate = (straights
 )
 ```
 
+```{python}
+import matplotlib.pyplot as plt
+from matplotlib.ticker import PercentFormatter
+
+background = "#202020"
+fig, axes = plt.subplots(
+    1, 2, figsize=(14, 7), sharex=True, layout="constrained"
+)
+fig.patch.set_facecolor(background)
+
+panels = [
+    (track_rate, "circuit", "By track", "#DE3535"),
+    (team_rate, "team", "By team", "#58C4DD"),
+]
+
+for ax, (rates, category, title, color) in zip(axes, panels):
+    ordered = rates.sort("rate", descending=True)
+    labels = ordered[category].to_list()
+    values = ordered["rate"].to_list()
+    positions = range(len(labels))
+
+    ax.set_facecolor(background)
+    ax.scatter(values, positions, color=color, s=60, zorder=3)
+    ax.set_yticks(list(positions), labels=labels)
+    ax.invert_yaxis()
+    ax.set_xlim(0, 1)
+    ax.set_xticks([0, 0.25, 0.50, 0.75, 1.00])
+    ax.xaxis.set_major_formatter(PercentFormatter(xmax=1))
+    ax.set_title(title, color="white", loc="left", fontsize=16)
+    ax.set_xlabel("Share of straights flagged", color="white")
+    ax.tick_params(axis="both", colors="white", labelsize=10, length=0)
+    ax.grid(axis="x", color="#505050", linewidth=0.8)
+
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+fig.savefig(
+    "superclip_rates_track_vs_team.png",
+    dpi=250,
+    facecolor=background,
+    bbox_inches="tight",
+)
+plt.show()
+```
+
 ## Data Notes
 
 - **Source:** OpenF1 car telemetry (about 4 readings per second): speed, throttle, gear, brake, RPM.
