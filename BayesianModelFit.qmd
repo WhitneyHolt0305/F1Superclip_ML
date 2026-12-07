@@ -521,6 +521,8 @@ for y, (mean, lo, hi) in enumerate(zip(means, lower, upper)):
         color="#18263A",
     )
 
+groups = ["Driver", "Circuit"]
+
 ax.set_yticks(range(len(groups)), groups)
 ax.set_ylim(1.55, -0.55)
 ax.set_xlim(0, 1.95)
