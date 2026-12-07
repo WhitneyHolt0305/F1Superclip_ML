@@ -263,10 +263,7 @@ print(bayes_test_table.round(4).to_string(index=False))
 # Abu Dhabi Demo | BEFORE Prediction (No Yas Marina Data)
 
 ```{python}
-
-
-from PredictSuperclipping.qmd import yas_lenghts
-yas_lenghts = pd.read_parquet(Path('data/processed/yas_marina_straights.parquet'))
+yas_lengths = pd.read_parquet(Path("data/processed/yas_mariana_straights.parquet"))
 
 demo_drivers = ['VER', 'NOR', 'LEC'] ## changing to our 2-3 drivers
 race_laps = range(2, 58) ## 58-lap race - data skips lap 1 and last lap
@@ -281,9 +278,9 @@ if missing:
 yas_rows = pd.DataFrame(
     [(d, int(s), float(m), lap)
     for d in demo_drivers
-    for s, m in zip(yas_lenghts['straight_num'], yas_lenghts['straight_m'])
+    for s, m in zip(yas_lengths['straight_num'], yas_lengths['straight_m'])
     for lap in race_laps],
-    columns=['driver', 'straight_num', 'straight_m', 'lap],']
+    columns=['driver', 'straight_num', 'straight_m', 'lap'],
 )
 yas_rows['event'] = yas_event
 yas_rows['session'] = 'Race'
@@ -319,12 +316,16 @@ for (driver, straight), idx in yas_rows.groupby(['driver', 'straight_num']).indi
 yas_before = pd.DataFrame(summary)
 print(yas_before.round(3).to_string(index=False))
 
-## Lock in the results before quali
-yas_before.to_csv(Path('data/processed/yas_before.csv'), index=False)
-yas_rows.drop(columns=['straight_m_z', 'lap_z']).to_csv(
-    Path('data/processed/yas_before_by_lap.csv'), index=False
-)
+## Save the results (only the first time, so the locked-in version stays)
+if not Path('data/processed/yas_before.csv').exists():
+    yas_before.to_csv(Path('data/processed/yas_before.csv'), index=False)
+    yas_rows.drop(columns=['straight_m_z', 'lap_z']).to_csv(
+        Path('data/processed/yas_before_by_lap.csv'), index=False
+    )
 ```
+
+**2. The bar chart is split across two chunks.** When you render the file, the chart will show up without its title and labels. To fix it, delete these two lines between the two bar chart chunks so they become one chunk:
+
 
 # predicted probability curve against straight length in meters visual
 
@@ -451,7 +452,7 @@ models = [
     "LASSO",
     "PCA + logistic",
 ]
-accuracy = [81.45, 81.41, 81.35, 81.35, 81.34, 75.73]
+accuracy = [81.45, 81.41, 81.35, 81.35, 81.34, 81.10]
 
 red = "#BD2535"
 navy = "#18263A"
@@ -547,6 +548,8 @@ for y, (mean, lo, hi) in enumerate(zip(means, lower, upper)):
         color="#18263A",
     )
 
+groups = ["Driver", "Circuit"]
+
 ax.set_yticks(range(len(groups)), groups)
 ax.set_ylim(1.55, -0.55)
 ax.set_xlim(0, 1.95)
@@ -563,3 +566,187 @@ fig.savefig("F1_Driver_Circuit_Intervals.png", dpi=300, facecolor="white")
 plt.show()
 ```
 
+**What the BEFORE prediction shows**
+
+- The model has never seen Yas Marina. It predicts from straight length, lap, and what it learned at other tracks.
+- Straight 3 (the 932 m back straight) is about a 91–92% chance of superclipping per lap for LEC, NOR, and VER.
+- Short straights (250–384 m) are only about 11–24%.e
+- The three drivers are almost the same. At a new track, straight length matters far more than the driver.
+- The uncertainty ranges are wide, especially on short straights. This is the model being honest that it hasn't seen this track.
+- *Limit:* the fit checks are slightly off (largest R-hat 1.012, smallest bulk ESS 269), mostly on the intercept, which the model leans on for a new trackė
+
+
+-------------------------------
+
+
+# Abu Dhabi Demo | AFTER Prediction (Yas Marina Data)
+```{python}
+## Abu Dhabi AFTER: add practice + quali, refit, predict the same grid
+
+## 1. Load and clean the new Yas Marina rows
+yas_new = pd.DataFrame(
+    pl.read_parquet(Path('data/processed/yas_practice_quali_2026.parquet'))
+    .select(model_columns)
+    .to_dict(as_series=False)
+)
+for column in ['superclip', *numeric_columns]:
+    yas_new[column] = pd.to_numeric(yas_new[column], errors='coerce')
+yas_new = yas_new.replace([np.inf, -np.inf], np.nan).dropna().reset_index(drop=True)
+yas_new['superclip'] = yas_new['superclip'].astype(int)
+yas_new['driver'] = yas_new['driver'].astype(str)
+yas_new['event'] = yas_new['event'].astype(str)
+
+yas_event_name = yas_new['event'].iloc[0]
+assert yas_event_name not in set(development_data['event'])
+print(f'Yas Marina rows added: {len(yas_new):,}  (event name: {yas_event_name})')
+
+## 2. Training data = original development data + Yas practice/quali
+after_data = pd.concat(
+    [development_data[model_columns], yas_new[model_columns]],
+    ignore_index=True,
+)
+
+## 3. Same prediction grid as BEFORE (same drivers, straights, laps)
+after_grid = yas_rows[['driver', 'straight_num', 'straight_m', 'lap']].copy()
+after_grid['event'] = yas_event_name
+after_grid['session'] = 'Race'
+
+after_fit_rows, after_grid = add_z_scores(after_data, after_grid)
+
+## 4. Fit once (about 40 min) or load the saved fit
+after_model = bmb.Model(
+    bayes_formula,
+    data=after_fit_rows,
+    family='bernoulli',
+    priors=deepcopy(better_priors),
+)
+
+after_cache = Path('data') / 'bayes_fit_after_yas.nc'
+after_key = f"{len(after_data)}-{int(after_data['superclip'].sum())}"
+after_fitted = None
+
+if after_cache.exists():
+    cached = az.from_netcdf(after_cache)
+    if cached.posterior.attrs.get('split_key') == after_key:
+        after_fitted = cached
+        after_model.build()
+        print('Loaded saved AFTER fit.')
+
+if after_fitted is None:
+    start = time.perf_counter()
+    after_fitted = after_model.fit(
+        draws=1000,
+        tune=1000,
+        chains=4,
+        cores=1,
+        target_accept=0.90,
+        random_seed=500,
+    )
+    after_fitted.posterior.attrs['split_key'] = after_key
+    after_fitted.posterior.attrs['fit_seconds'] = time.perf_counter() - start
+    after_fitted.to_netcdf(after_cache)
+
+after_diag = az.summary(after_fitted, kind='diagnostics')
+print(f"Fit time: {after_fitted.posterior.attrs['fit_seconds']:.0f} seconds")
+print(f"Divergences: {int(after_fitted.sample_stats['diverging'].sum().item())}")
+print(f"Largest R-hat: {after_diag['r_hat'].max():.3f}  (want below 1.01)")
+print(f"Smallest bulk ESS: {after_diag['ess_bulk'].min():.0f}  (want above 400)")
+
+## 5. Predict and summarize (same way as BEFORE)
+def summarize_draws(rows, p_draws):
+    out = []
+    for (driver, straight), idx in rows.groupby(['driver', 'straight_num']).indices.items():
+        avg = p_draws[idx].mean(axis=0)
+        out.append({
+            'driver': driver,
+            'straight_num': straight,
+            'straight_m': round(rows.loc[idx[0], 'straight_m']),
+            'chance': avg.mean(),
+            'low_90': np.quantile(avg, 0.05),
+            'high_90': np.quantile(avg, 0.95),
+        })
+    return pd.DataFrame(out)
+
+after_pred = after_model.predict(
+    after_fitted,
+    data=after_grid,
+    kind='response_params',
+    inplace=False,
+)
+after_draws = after_pred.posterior['p'].stack(sample=('chain', 'draw')).to_numpy()
+yas_after = summarize_draws(after_grid, after_draws)
+yas_after.to_csv(Path('data/processed/yas_after.csv'), index=False)
+
+## 6. Before vs after
+compare = yas_before.merge(
+    yas_after,
+    on=['driver', 'straight_num', 'straight_m'],
+    suffixes=('_before', '_after'),
+)
+compare['range_before'] = compare['high_90_before'] - compare['low_90_before']
+compare['range_after'] = compare['high_90_after'] - compare['low_90_after']
+
+print(compare[[
+    'driver', 'straight_num', 'straight_m',
+    'chance_before', 'chance_after',
+    'range_before', 'range_after',
+]].round(3).to_string(index=False))
+```
+
+
+
+## To Use LockedIn Version
+```{python}
+## Use the locked-in BEFORE numbers (from GitHub), not the re-run
+yas_before = pd.read_csv(Path('data/processed/yas_before.csv'))
+compare = yas_before.merge(
+    yas_after,
+    on=['driver', 'straight_num', 'straight_m'],
+    suffixes=('_before', '_after'),
+)
+compare['range_before'] = compare['high_90_before'] - compare['low_90_before']
+compare['range_after'] = compare['high_90_after'] - compare['low_90_after']
+```
+
+# Step 3
+```{python}
+## Compare BEFORE and AFTER predictions to the actual Abu Dhabi race
+race = pd.DataFrame(
+    pl.read_parquet(Path('data/processed/yas_race_2026.parquet'))
+    .to_dict(as_series=False)
+)
+race = race[~race['pit_out_lap'].fillna(False).astype(bool)]
+
+## Match each race straight to our 5 straights by where it starts on the lap
+starts = yas_lengths['start_m'].to_numpy()
+nums = yas_lengths['straight_num'].to_numpy()
+nearest = np.abs(race['start_m'].to_numpy()[:, None] - starts[None, :]).argmin(axis=1)
+race['straight_num'] = nums[nearest]
+race = race[np.abs(race['start_m'].to_numpy() - starts[nearest]) <= 150]
+
+## Actual share of laps each driver superclipped on each straight
+actual = (race[race['driver'].isin(demo_drivers)]
+    .groupby(['driver', 'straight_num'])['superclip']
+    .agg(actual_rate='mean', laps='size')
+    .reset_index()
+)
+
+final = compare.merge(actual, on=['driver', 'straight_num'], how='left')
+final['error_before'] = (final['chance_before'] - final['actual_rate']).abs()
+final['error_after'] = (final['chance_after'] - final['actual_rate']).abs()
+final['in_range_before'] = final['actual_rate'].between(final['low_90_before'], final['high_90_before'])
+final['in_range_after'] = final['actual_rate'].between(final['low_90_after'], final['high_90_after'])
+
+print(final[[
+    'driver', 'straight_num', 'straight_m', 'laps',
+    'chance_before', 'chance_after', 'actual_rate',
+    'error_before', 'error_after',
+]].round(3).to_string(index=False))
+
+print(f"\nAverage error BEFORE: {final['error_before'].mean():.3f}")
+print(f"Average error AFTER:  {final['error_after'].mean():.3f}")
+print(f"Actual inside BEFORE range: {final['in_range_before'].sum()} of {len(final)}")
+print(f"Actual inside AFTER range:  {final['in_range_after'].sum()} of {len(final)}")
+
+final.to_csv(Path('data/processed/yas_final_comparison.csv'), index=False)
+```

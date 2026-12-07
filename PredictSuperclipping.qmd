@@ -71,6 +71,7 @@ def get_past_races(year = 2026):
         .with_columns(pl.col('date_start').str.to_datetime(FMT, time_zone = 'UTC'))
         .filter(pl.col('date_start') < now)
         .filter(~pl.col('circuit_short_name').is_in(['Sakhir', 'Jeddah']))  ## cancelled in 2026
+        .filter(~pl.col('circuit_short_name').str.contains('Yas'))  ## Abu Dhabi held out for the demo
         .select('session_key', 'circuit_short_name', 'date_start')
     )
 ```
@@ -2868,6 +2869,7 @@ print(f"\nBest model by CV accuracy: {best_row['Model']}")
 
 # Abu Dhabi - Yas Marina | Demo
 
+## BEFORE Prediction (No Yas Marina Data)
 ### Only For Lenghts (Not For Superclip Results)
 ```{python}
 sessions_2025 = get_openf1('sessions?year=2025&session_name=Race')
@@ -2901,3 +2903,110 @@ yas_lenghts.write_parquet(OUT_DIR / 'yas_mariana_straights.parquet')
 ## Prediction Code
 
 You can find the Before predition (prediction without practice and qualifying data) in the BayesianModelFit.qmd file. This is so it won't take so long to run.
+
+-----------------------------------------------------------------
+
+## AFTER Prediction (With Yas Marina Data)
+```{python}
+## Abu Dhabi 2026: practice, quali, and race (saved separately, NOT in data/raw)
+sessions_2026 = get_openf1('sessions?year=2026')
+yas_sessions = (sessions_2026
+    .filter(pl.col('circuit_short_name').str.contains('Yas'))
+    .select('session_key', 'session_name', 'circuit_short_name')
+)
+print(yas_sessions)
+
+def pull_session(key, session_name, track):
+    drivers = get_openf1(f'drivers?session_key={key}')
+    results = []
+    for d in drivers.iter_rows(named = True):
+        num = d['driver_number']
+        try:
+            car_laps = get_driver_laps(key, num)
+            if car_laps is None:
+                continue
+            results.append(find_straights(car_laps).with_columns(
+                session_key = pl.lit(key),
+                circuit = pl.lit(track),
+                driver_number = pl.lit(num),
+                driver = pl.lit(d['name_acronym']),
+                team = pl.lit(d['team_name']),
+                session = pl.lit(session_name)
+            ))
+        except Exception as e:
+            print(f'  Problem with driver {num} in {session_name}: {e}')
+    if not results:
+        return pl.DataFrame()
+    return (pl.concat(results, how = 'vertical_relaxed')
+        .with_columns(
+            event = pl.col('circuit'),
+            lap = pl.col('lap_number'),
+            straight_m = pl.col('length_m')
+        )
+        .filter(pl.col('straight_m') <= 2000)
+    )
+
+yas_2026 = {}
+for s in yas_sessions.iter_rows(named = True):
+    print(f"Pulling {s['session_name']}...")
+    yas_2026[s['session_name']] = pull_session(
+        s['session_key'], s['session_name'], s['circuit_short_name']
+    )
+
+## Practice + quali = new training data for the AFTER model
+practice_quali = pl.concat(
+    [df for name, df in yas_2026.items() if name != 'Race' and df.height > 0],
+    how = 'vertical_relaxed'
+)
+practice_quali.write_parquet(OUT_DIR / 'yas_practice_quali_2026.parquet')
+
+## Race = only for checking predictions (never used for training)
+if 'Race' in yas_2026 and yas_2026['Race'].height > 0:
+    yas_2026['Race'].write_parquet(OUT_DIR / 'yas_race_2026.parquet')
+else:
+    print('Race data not on OpenF1 yet - try again later.')
+
+## Quick check
+print(practice_quali.group_by('session')
+    .agg(straights = pl.len(), superclip_rate = pl.col('superclip').mean())
+    .sort('session'))
+```
+
+## Track Map - Demo Visual
+```{python}
+## Slide visual: Yas Marina map with our 5 straights highlighted
+import matplotlib.pyplot as plt
+
+key, num, lap_pick = 11436, 16, 20   ## 2026 Abu Dhabi race, LEC, a normal lap
+
+car = get_driver_laps(key, num).filter(pl.col('lap_number') == lap_pick).sort('date')
+loc = (get_openf1(f'location?session_key={key}&driver_number={num}')
+    .with_columns(pl.col('date').cast(pl.String).str.to_datetime(FMT, time_zone = 'UTC'))
+    .select('date', 'x', 'y')
+    .sort('date'))
+lap_map = car.join_asof(loc, on = 'date', strategy = 'nearest')
+
+straights_tbl = pl.read_parquet(OUT_DIR / 'yas_mariana_straights.parquet')
+
+fig, ax = plt.subplots(figsize = (8, 6))
+ax.plot(lap_map['x'], lap_map['y'], color = '#C9D1DB', linewidth = 7, solid_capstyle = 'round')
+
+for row in straights_tbl.iter_rows(named = True):
+    seg = lap_map.filter(
+        pl.col('distance').is_between(row['start_m'], row['start_m'] + row['straight_m'])
+    )
+    if seg.is_empty():
+        continue
+    ax.plot(seg['x'], seg['y'], color = '#BD2535', linewidth = 7, solid_capstyle = 'round')
+    mid = seg.row(seg.height // 2, named = True)
+    ax.text(mid['x'], mid['y'], str(row['straight_num']),
+            ha = 'center', va = 'center', fontsize = 12, fontweight = 'bold', color = 'white',
+            bbox = dict(boxstyle = 'circle,pad=0.3', fc = '#18263A', ec = 'none'))
+
+ax.set_aspect('equal')
+ax.axis('off')
+ax.set_title('Yas Marina: the 5 straights in our model', loc = 'left',
+             fontsize = 14, fontweight = 'bold', color = '#18263A')
+fig.savefig('Yas_Marina_Straights_Map.png', dpi = 300, bbox_inches = 'tight', facecolor = 'white')
+plt.show()
+```
