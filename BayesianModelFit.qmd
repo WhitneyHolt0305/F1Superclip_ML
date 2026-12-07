@@ -187,17 +187,35 @@ print(f"Largest R-hat: {bayes_diag['r_hat'].max():.3f}  (want below 1.01)")
 print(f"Smallest bulk ESS: {bayes_diag['ess_bulk'].min():.0f}  (want above 400)")
 print(f"Smallest tail ESS: {bayes_diag['ess_tail'].min():.0f}  (want above 400)")
 
-print("\nMain parameters:")
-print(az.summary(
+parameter_names = [
+    "Intercept",
+    "straight_m_z",
+    "lap_z",
+    "1|driver_sigma",
+    "1|event_sigma",
+]
+
+# Start with the same parameter summary.
+parameter_summary = az.summary(
     bayes_fitted,
-    var_names=[
-        "Intercept",
-        "straight_m_z",
-        "lap_z",
-        "1|driver_sigma",
-        "1|event_sigma",
-    ],
-).round(3))
+    var_names=parameter_names,
+)
+
+posterior = bayes_fitted.posterior
+
+for name in parameter_names:
+    draws = posterior[name].to_numpy().reshape(-1)
+    lower, upper = np.quantile(draws, [0.025, 0.975])
+
+    parameter_summary.loc[name, "eti95_lb"] = lower
+    parameter_summary.loc[name, "eti95_ub"] = upper
+
+parameter_summary = parameter_summary.drop(
+    columns=["eti89_lb", "eti89_ub"], errors="ignore"
+)
+
+print("\nMain parameters with 95% equal-tailed credible intervals:")
+print(parameter_summary.round(3))
 ```
 
 ## Predict and score the reserved test set
@@ -245,6 +263,8 @@ print(bayes_test_table.round(4).to_string(index=False))
 # Abu Dhabi Demo | BEFORE Prediction (No Yas Marina Data)
 
 ```{python}
+
+
 from PredictSuperclipping.qmd import yas_lenghts
 
 yas_lengths = pd.read_parquet(Path("data/processed/yas_mariana_straights.parquet"))
@@ -306,3 +326,218 @@ yas_rows.drop(columns=['straight_m_z', 'lap_z']).to_csv(
     Path('data/processed/yas_before_by_lap.csv'), index=False
 )
 ```
+
+# predicted probability curve against straight length in meters visual
+
+```{python}
+import matplotlib.pyplot as plt
+from matplotlib.ticker import PercentFormatter
+
+# Choose a driver and circuit with plenty of observations.
+driver, event = (
+    development_data.groupby(["driver", "event"])
+    .size()
+    .idxmax()
+)
+
+scenario = development_data.loc[
+    (development_data["driver"] == driver)
+    & (development_data["event"] == event)
+]
+
+fixed_lap = int(round(scenario["lap"].median()))
+
+low, short, long, high = scenario["straight_m"].quantile(
+    [0.05, 0.25, 0.75, 0.95]
+).to_numpy()
+
+# Include the two labeled lengths in the prediction grid.
+lengths = np.unique(np.r_[np.linspace(low, high, 150), short, long])
+
+curve_rows = pd.DataFrame({
+    "straight_m": lengths,
+    "lap": fixed_lap,
+    "driver": driver,
+    "event": event,
+})
+
+# Apply the same scaling used for the final Bayesian fit.
+_, curve_rows = add_z_scores(development_data, curve_rows)
+
+curve_prediction = bayes_model.predict(
+    bayes_fitted,
+    data=curve_rows,
+    kind="response_params",
+    inplace=False,
+)
+
+# Summarize the posterior probability at each straight length.
+probabilities = curve_prediction.posterior["p"]
+draw_dims = ("chain", "draw")
+
+mean_prob = probabilities.mean(dim=draw_dims).to_numpy()
+interval = probabilities.quantile([0.025, 0.975], dim=draw_dims)
+lower = interval.isel(quantile=0).to_numpy()
+upper = interval.isel(quantile=1).to_numpy()
+
+# Make a slide-ready figure.
+fig, ax = plt.subplots(figsize=(9, 5))
+red = "#BD2535"
+
+ax.fill_between(
+    lengths, lower, upper,
+    color=red, alpha=0.20, label="95% credible interval",
+)
+ax.plot(
+    lengths, mean_prob,
+    color=red, linewidth=2.5, label="Posterior mean",
+)
+
+point_indices = np.searchsorted(lengths, [short, long])
+for index, offset in zip(point_indices, [(0, 12), (-10, 14)]):
+    length, probability = lengths[index], mean_prob[index]
+    ax.scatter(length, probability, color=red, zorder=3)
+    ax.annotate(
+        f"{length:,.0f} m · {probability:.0%}",
+        (length, probability),
+        xytext=offset,
+        textcoords="offset points",
+        ha="left" if offset[0] > 0 else "right",
+        fontsize=11,
+    )
+
+ax.set_title(
+    f"Driver {driver} · {event} · Lap {fixed_lap}",
+    loc="left", fontsize=11, color="#526278",
+)
+fig.suptitle(
+    "Longer straights were more likely to trigger a flag",
+    fontsize=16, fontweight="bold",
+)
+ax.set(
+    xlabel="Straight length (meters)",
+    ylabel="Predicted probability of a superclipping flag",
+    ylim=(0, 1),
+)
+ax.yaxis.set_major_formatter(PercentFormatter(1))
+ax.grid(axis="y", alpha=0.2)
+ax.legend(loc="upper left", frameon=False)
+fig.tight_layout()
+fig.savefig("Bayesian_Straight_Length_Curve.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+# Print the exact values to use in your speaker notes.
+short_index, long_index = point_indices
+difference = 100 * (mean_prob[long_index] - mean_prob[short_index])
+
+print(
+    f"For {driver} at {event} on lap {fixed_lap}, the estimated flag probability "
+    f"rises from {mean_prob[short_index]:.1%} at {short:,.0f} m "
+    f"to {mean_prob[long_index]:.1%} at {long:,.0f} m "
+    f"({difference:+.1f} percentage points)."
+)
+```
+
+# Horizontal bar chart for comparision
+
+```{python}
+import matplotlib.pyplot as plt
+from matplotlib.ticker import PercentFormatter
+
+models = [
+    "Bayesian hierarchical",
+    "Ordinary logistic",
+    "Ridge",
+    "Elastic net",
+    "LASSO",
+    "PCA + logistic",
+]
+accuracy = [81.45, 81.41, 81.35, 81.35, 81.34, 75.73]
+
+red = "#BD2535"
+navy = "#18263A"
+gray = "#8291A3"
+blue = "#226cc7"
+colors = [red, navy, gray, gray, gray, blue]
+
+fig, ax = plt.subplots(figsize=(9, 4.5), layout="constrained")
+bars = ax.barh(models, accuracy, color=colors, height=0.58)
+ax.invert_yaxis()
+
+ax.bar_label(
+    bars,
+    labels=[f"{value:.2f}%" for value in accuracy],
+    padding=6,
+    fontsize=11,
+    color=navy,
+)
+```
+
+```{python}
+ax.set_title("Five models were nearly tied on validation accuracy",
+             loc="left", fontweight="bold", pad=14)
+ax.set_xlabel("Held-out validation accuracy at a 0.45 cutoff")
+ax.set_xlim(0, 100)
+ax.set_xticks(range(0, 101, 20))
+ax.xaxis.set_major_formatter(PercentFormatter(100, decimals=0))
+ax.set_axisbelow(True)
+ax.grid(axis="x", alpha=0.22)
+ax.spines[["top", "right", "left"]].set_visible(False)
+ax.tick_params(axis="y", length=0)
+
+plt.show()
+```
+
+# Dot-and-interval plot for driver and event variation
+
+```{python}
+import matplotlib.pyplot as plt
+
+group_parameters = ["1|driver_sigma", "1|event_sigma"]
+
+means = [
+    posterior[name].mean(dim=("chain", "draw")).item()
+    for name in group_parameters
+]
+lower = parameter_summary.loc[group_parameters, "eti95_lb"].to_list()
+upper = parameter_summary.loc[group_parameters, "eti95_ub"].to_list()
+
+fig, ax = plt.subplots(figsize=(9, 3.1), layout="constrained")
+
+for y, (mean, lo, hi) in enumerate(zip(means, lower, upper)):
+    ax.errorbar(
+        mean, y,
+        xerr=[[mean - lo], [hi - mean]],
+        fmt="o",
+        color="#BD2535",
+        markersize=8,
+        elinewidth=2.5,
+        capsize=5,
+        zorder=3,
+    )
+    ax.annotate(
+        f"{mean:.2f}  [{lo:.2f}, {hi:.2f}]",
+        (hi, y),
+        xytext=(9, 0),
+        textcoords="offset points",
+        va="center",
+        fontsize=11,
+        color="#18263A",
+    )
+
+ax.set_yticks(range(len(groups)), groups)
+ax.set_ylim(1.55, -0.55)
+ax.set_xlim(0, 1.95)
+ax.set_xticks([0, 0.5, 1.0, 1.5])
+ax.set_title("Baseline flag risk varied more by circuit than by driver",
+             loc="left", fontweight="bold", pad=14)
+ax.set_xlabel("Between-group SD in baseline log-odds · 95% credible intervals")
+ax.set_axisbelow(True)
+ax.grid(axis="x", alpha=0.22)
+ax.spines[["top", "right", "left"]].set_visible(False)
+ax.tick_params(axis="y", length=0)
+
+fig.savefig("F1_Driver_Circuit_Intervals.png", dpi=300, facecolor="white")
+plt.show()
+```
+
