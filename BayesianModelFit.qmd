@@ -246,7 +246,8 @@ print(bayes_test_table.round(4).to_string(index=False))
 
 ```{python}
 from PredictSuperclipping.qmd import yas_lenghts
-yas_lenghts = pd.read_parquet(Path('data/processed/yas_marina_straights.parquet'))
+
+yas_lengths = pd.read_parquet(Path("data/processed/yas_mariana_straights.parquet"))
 
 demo_drivers = ['VER', 'NOR', 'LEC'] ## changing to our 2-3 drivers
 race_laps = range(2, 58) ## 58-lap race - data skips lap 1 and last lap
