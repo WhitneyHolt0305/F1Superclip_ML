@@ -263,10 +263,6 @@ print(bayes_test_table.round(4).to_string(index=False))
 # Abu Dhabi Demo | BEFORE Prediction (No Yas Marina Data)
 
 ```{python}
-
-
-from PredictSuperclipping.qmd import yas_lenghts
-
 yas_lengths = pd.read_parquet(Path("data/processed/yas_mariana_straights.parquet"))
 
 demo_drivers = ['VER', 'NOR', 'LEC'] ## changing to our 2-3 drivers
@@ -282,9 +278,9 @@ if missing:
 yas_rows = pd.DataFrame(
     [(d, int(s), float(m), lap)
     for d in demo_drivers
-    for s, m in zip(yas_lenghts['straight_num'], yas_lenghts['straight_m'])
+    for s, m in zip(yas_lengths['straight_num'], yas_lengths['straight_m'])
     for lap in race_laps],
-    columns=['driver', 'straight_num', 'straight_m', 'lap],']
+    columns=['driver', 'straight_num', 'straight_m', 'lap'],
 )
 yas_rows['event'] = yas_event
 yas_rows['session'] = 'Race'
@@ -320,7 +316,7 @@ for (driver, straight), idx in yas_rows.groupby(['driver', 'straight_num']).indi
 yas_before = pd.DataFrame(summary)
 print(yas_before.round(3).to_string(index=False))
 
-## Lock in the results before quali
+## Save the results
 yas_before.to_csv(Path('data/processed/yas_before.csv'), index=False)
 yas_rows.drop(columns=['straight_m_z', 'lap_z']).to_csv(
     Path('data/processed/yas_before_by_lap.csv'), index=False
