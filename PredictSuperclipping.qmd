@@ -71,6 +71,7 @@ def get_past_races(year = 2026):
         .with_columns(pl.col('date_start').str.to_datetime(FMT, time_zone = 'UTC'))
         .filter(pl.col('date_start') < now)
         .filter(~pl.col('circuit_short_name').is_in(['Sakhir', 'Jeddah']))  ## cancelled in 2026
+        .filter(~pl.col('circuit_short_name').str.contains('Yas'))  ## Abu Dhabi held out for the demo
         .select('session_key', 'circuit_short_name', 'date_start')
     )
 ```
