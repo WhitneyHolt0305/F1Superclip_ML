@@ -470,9 +470,7 @@ ax.bar_label(
     fontsize=11,
     color=navy,
 )
-```
 
-```{python}
 ax.set_title("Five models were nearly tied on validation accuracy",
              loc="left", fontweight="bold", pad=14)
 ax.set_xlabel("Held-out validation accuracy at a 0.45 cutoff")
@@ -483,7 +481,32 @@ ax.set_axisbelow(True)
 ax.grid(axis="x", alpha=0.22)
 ax.spines[["top", "right", "left"]].set_visible(False)
 ax.tick_params(axis="y", length=0)
+# Match the presentation's charcoal and red theme.
 
+background = "#1F1F1F"
+text_color = "#F5F5F5"
+grid_color = "#494949"
+
+fig.set_facecolor(background)
+ax.set_facecolor(background)
+
+# Keep the model order and highlight the two main comparisons.
+bar_colors = ["#DC3338", "#D5D5D5", "#858585", "#858585", "#858585", "#858585"]
+for bar, color in zip(bars, bar_colors):
+    bar.set_facecolor(color)
+
+ax.title.set_color(text_color)
+ax.xaxis.label.set_color(text_color)
+ax.tick_params(axis="both", colors=text_color)
+ax.spines["bottom"].set_color(grid_color)
+ax.grid(axis="x", color=grid_color, alpha=0.75, linewidth=0.7)
+
+# The percentage labels were created by ax.bar_label().
+for label in ax.texts:
+    label.set_color(text_color)
+
+# Transparent export lets the chart sit directly on the slide background.
+fig.savefig("F1_Validation_Accuracy_Dark.png", dpi=300, transparent=True)
 plt.show()
 ```
 
