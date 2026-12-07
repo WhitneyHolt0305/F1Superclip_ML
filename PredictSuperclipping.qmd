@@ -2971,3 +2971,42 @@ print(practice_quali.group_by('session')
     .agg(straights = pl.len(), superclip_rate = pl.col('superclip').mean())
     .sort('session'))
 ```
+
+## Track Map - Demo Visual
+```{python}
+## Slide visual: Yas Marina map with our 5 straights highlighted
+import matplotlib.pyplot as plt
+
+key, num, lap_pick = 11436, 16, 20   ## 2026 Abu Dhabi race, LEC, a normal lap
+
+car = get_driver_laps(key, num).filter(pl.col('lap_number') == lap_pick).sort('date')
+loc = (get_openf1(f'location?session_key={key}&driver_number={num}')
+    .with_columns(pl.col('date').cast(pl.String).str.to_datetime(FMT, time_zone = 'UTC'))
+    .select('date', 'x', 'y')
+    .sort('date'))
+lap_map = car.join_asof(loc, on = 'date', strategy = 'nearest')
+
+straights_tbl = pl.read_parquet(OUT_DIR / 'yas_mariana_straights.parquet')
+
+fig, ax = plt.subplots(figsize = (8, 6))
+ax.plot(lap_map['x'], lap_map['y'], color = '#C9D1DB', linewidth = 7, solid_capstyle = 'round')
+
+for row in straights_tbl.iter_rows(named = True):
+    seg = lap_map.filter(
+        pl.col('distance').is_between(row['start_m'], row['start_m'] + row['straight_m'])
+    )
+    if seg.is_empty():
+        continue
+    ax.plot(seg['x'], seg['y'], color = '#BD2535', linewidth = 7, solid_capstyle = 'round')
+    mid = seg.row(seg.height // 2, named = True)
+    ax.text(mid['x'], mid['y'], str(row['straight_num']),
+            ha = 'center', va = 'center', fontsize = 12, fontweight = 'bold', color = 'white',
+            bbox = dict(boxstyle = 'circle,pad=0.3', fc = '#18263A', ec = 'none'))
+
+ax.set_aspect('equal')
+ax.axis('off')
+ax.set_title('Yas Marina: the 5 straights in our model', loc = 'left',
+             fontsize = 14, fontweight = 'bold', color = '#18263A')
+fig.savefig('Yas_Marina_Straights_Map.png', dpi = 300, bbox_inches = 'tight', facecolor = 'white')
+plt.show()
+```
