@@ -26,15 +26,17 @@ MIN_STRAIGHT_M = 300      # flat-out stretch at least this long = a "straight"
 
 
 def get(endpoint: str, query: str) -> pd.DataFrame:
-    """Call OpenF1 politely (it rate-limits) and return a DataFrame."""
+    """Call OpenF1 slowly enough to stay under its rate limit (about 30 calls a minute)."""
     url = f"{BASE}/{endpoint}?{query}"
-    for attempt in range(4):
+    for attempt in range(8):
         r = requests.get(url, timeout=60)
-        if r.status_code == 429:               # too many requests: wait and retry
-            time.sleep(2 + 2 * attempt)
+        if r.status_code == 429:               # too many requests: wait longer each time
+            wait = int(r.headers.get("Retry-After", 0)) or 10 * (attempt + 1)
+            print(f"    rate-limited, waiting {wait}s...")
+            time.sleep(wait)
             continue
         r.raise_for_status()
-        time.sleep(0.4)
+        time.sleep(2.1)                        # stay under ~30 calls per minute
         return pd.DataFrame(r.json())
     raise RuntimeError(f"OpenF1 kept rate-limiting: {url}")
 
@@ -58,7 +60,7 @@ def lap_window(laps, driver_number):
         return None
     best = d.loc[d.lap_duration.idxmin()]
     start = pd.Timestamp(best.date_start)
-    return start, start + pd.Timedelta(seconds=float(best.lap_duration))
+    return start, start + pd.to_timedelta(float(best.lap_duration), unit="s")
 
 
 def tag_superclip(car: pd.DataFrame) -> pd.DataFrame:
@@ -146,7 +148,11 @@ def main():
             if win is None:
                 continue
             q = f"session_key={sk}&driver_number={dn}&date>={ts(win[0])}&date<={ts(win[1])}"
-            car = get("car_data", q)
+            try:
+                car = get("car_data", q)
+            except RuntimeError:
+                print(f"    {code[dn]} skipped (OpenF1 busy) — run again later to fill in")
+                continue
             if car.empty:
                 continue
             car = tag_superclip(car)

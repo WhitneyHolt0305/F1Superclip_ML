@@ -104,7 +104,7 @@ def field_heatmap(df: pd.DataFrame, highlight: str) -> go.Figure:
         hovertemplate="<b>%{y}</b> on %{x}<br>Superclip chance: %{z:.0%}<extra></extra>",
     ))
     fig.update_layout(height=max(380, 24 * len(wide) + 80),
-                      title="Superclip chance for every driver (most at risk on top)")
+                      title="Superclip chance by driver (most at risk on top)")
     fig.update_xaxes(side="top", showgrid=False)
     fig.update_yaxes(showgrid=False)
     return fig

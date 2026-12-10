@@ -27,9 +27,20 @@ FILES = {
 }
 
 
-@st.cache_data
 def load_all():
-    """Return (tables, list_of_tables_that_are_demo)."""
+    """Return (tables, list_of_tables_that_are_demo).
+
+    Passing the files' last-changed times means the app reloads by itself
+    whenever a CSV is added or updated (no restart needed).
+    """
+    stamps = tuple((DATA_DIR / f).stat().st_mtime if (DATA_DIR / f).exists() else 0
+                   for f in FILES.values())
+    return _load_all(stamps)
+
+
+@st.cache_data
+def _load_all(stamps):
+    """The real loader (cached until a file changes)."""
     tables, demo_used = {}, []
     demo = None
     for name, file in FILES.items():
