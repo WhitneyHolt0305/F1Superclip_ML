@@ -1,36 +1,42 @@
 """Colors and the shared Plotly look for every chart.
 
 One place for colors, so the whole dashboard stays consistent.
-Dark theme: it suits a pit-wall / engineering screen and makes the
-orange "risk" color stand out.
+F1-style dark theme: near-black surfaces, F1 red as the one accent.
+Red always means "superclip risk", so the eye goes straight to it.
 """
 
 import plotly.graph_objects as go
 import plotly.io as pio
 
 # --- Surfaces and text -------------------------------------------------------
-SURFACE = "#191919"      # chart background
-PAGE = "#0b0b0b"         # page background
-TEXT = "#efefef"         # main text
-TEXT_2 = "#9c9c9c"       # axis labels, captions
-GRID = "#303030"         # faint gridlines
-AXIS = "#474747"         # baseline
-FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif'
+PAGE = "#0f0f13"         # page background
+SURFACE = "#17171c"      # chart and card background
+BORDER = "#2a2a31"       # card outline
+TEXT = "#f2f2f2"         # main text
+TEXT_2 = "#9a9aa3"       # axis labels, captions
+GRID = "#2c2c33"         # faint gridlines
+AXIS = "#474750"         # baseline
+FONT = '"Titillium Web", system-ui, -apple-system, "Segoe UI", sans-serif'
 
-# --- Superclipping risk: one hue, dark gray -> orange -----------------------
-# Low chance fades into the background, high chance glows orange.
-RISK = "#e76624"
+# --- F1 red: superclip risk (one hue, dark gray -> bright red) ---------------
+F1_RED = "#e10600"
+RISK = F1_RED
 RISK_SCALE = [
-    [0.00, "#3a3a3a"],
-    [0.35, "#7a4127"],
-    [0.65, "#b85224"],
-    [1.00, "#ff8a4c"],
+    [0.00, "#3a3a40"],
+    [0.40, "#6f2320"],
+    [0.70, "#b3130b"],
+    [1.00, "#ff2b1c"],
 ]
-NOT_STRAIGHT = "#4a4a4a"  # corners on the track map
+NOT_STRAIGHT = "#44444c"  # corners on the track map
+MUTED = "#55555e"         # "everyone else" dots and bars
 
 # --- Two-driver comparison (validated colorblind-safe pair) -----------------
-DRIVER_A = "#338ced"     # blue
-DRIVER_B = "#e24d8b"     # magenta
+DRIVER_A = "#338ced"     # blue  = your driver
+DRIVER_B = "#d28e05"     # amber = comparison driver
+
+# --- Good / bad for deltas on the KPI cards ----------------------------------
+GOOD = "#2fbf71"
+BAD = F1_RED
 
 # --- Tyre compounds: F1's own colors, which engineers already know ----------
 TYRES = {
@@ -42,13 +48,13 @@ TYRES = {
 }
 
 # --- Model check: before / after / actual -----------------------------------
-BEFORE = "#7a7a7a"       # gray: the guess with no track data
-AFTER = RISK             # orange: the guess after qualifying
+BEFORE = "#7a7a82"       # gray: the guess with no track data
+AFTER = RISK             # red: the guess after qualifying
 ACTUAL = TEXT            # white: what really happened
 
-# --- Conditions (kept away from orange, which means superclip risk) --------
-TRACK_TEMP = "#d28e05"   # amber
-AIR_TEMP = DRIVER_A
+# --- Conditions (kept away from red, which means superclip risk) ------------
+TRACK_TEMP = "#d9d9de"   # light gray
+AIR_TEMP = DRIVER_A      # blue
 
 
 def register_template():
@@ -58,14 +64,14 @@ def register_template():
         paper_bgcolor=SURFACE,
         plot_bgcolor=SURFACE,
         font=dict(family=FONT, color=TEXT, size=13),
-        title=dict(font=dict(size=15, color=TEXT), x=0.015, xanchor="left"),
+        title=dict(font=dict(size=16, color=TEXT), x=0.015, xanchor="left"),
         xaxis=dict(automargin=True, gridcolor=GRID, linecolor=AXIS, zeroline=False,
                    tickfont=dict(color=TEXT_2), title=dict(font=dict(color=TEXT_2))),
         yaxis=dict(automargin=True, gridcolor=GRID, linecolor=AXIS, zeroline=False,
                    tickfont=dict(color=TEXT_2), title=dict(font=dict(color=TEXT_2))),
         legend=dict(font=dict(color=TEXT_2), bgcolor="rgba(0,0,0,0)",
                     orientation="h", yanchor="bottom", y=1.01, x=0),
-        hoverlabel=dict(bgcolor="#262626", bordercolor="#474747",
+        hoverlabel=dict(bgcolor="#24242a", bordercolor=AXIS,
                         font=dict(family=FONT, color=TEXT)),
         margin=dict(l=20, r=20, t=80, b=20),
     )

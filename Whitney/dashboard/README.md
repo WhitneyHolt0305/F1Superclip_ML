@@ -48,6 +48,9 @@ low (superclip) at a track, and what else should the energy plan consider?
 | `app.py` | Page layout: filters, KPIs, tabs |
 | `charts.py` | Every chart (one function each) |
 | `theme.py` | Colors and chart style in one place |
+| `ui.py` | Page styling, header and KPI cards |
+| `analysis.py` | Driver and team summaries (same superclip rule as the model) |
+| `build_from_model.py` | Turns the model's saved output into the dashboard's CSVs |
 | `loaders.py` | Loads the CSVs; makes demo data if a file is missing |
 | `fetch_openf1.py` | Pulls OpenF1 data into the CSVs |
 | `.streamlit/config.toml` | Dark theme |

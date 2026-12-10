@@ -1,5 +1,6 @@
 """Every chart in the dashboard. Each function takes data, returns a Plotly figure."""
 
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -88,23 +89,26 @@ def straight_intervals(df: pd.DataFrame) -> go.Figure:
 # -----------------------------------------------------------------------------
 # 3. Whole field: which drivers superclip where
 # -----------------------------------------------------------------------------
-def field_heatmap(df: pd.DataFrame, highlight: str) -> go.Figure:
-    """df = driver, straight_id, prob_mean (one track + session)."""
-    wide = df.pivot_table(index="driver", columns="straight_id", values="prob_mean")
+def field_heatmap(df: pd.DataFrame, highlight: str, value: str = "prob_mean",
+                  title: str = "Superclip chance by driver (most at risk on top)",
+                  hover_label: str = "Superclip chance", zmax: float | None = 1.0) -> go.Figure:
+    """df = driver, straight_id, <value>. Highlighted driver shown in bold."""
+    wide = df.pivot_table(index="driver", columns="straight_id", values=value)
     wide = wide.loc[wide.mean(axis=1).sort_values().index]           # worst at top
-    wide = wide[sorted(wide.columns, key=lambda s: int(str(s).lstrip("S") or 0)
+    wide = wide[sorted(wide.columns, key=lambda s: int(str(s).lstrip("S"))
                        if str(s).lstrip("S").isdigit() else 0)]
-    labels = [f"<b>▶ {d}</b>" if d == highlight else d for d in wide.index]
+    labels = [f"<b>{d}  (you)</b>" if d == highlight else d for d in wide.index]
 
     fig = go.Figure(go.Heatmap(
         z=wide.values, x=wide.columns, y=labels,
-        colorscale=T.RISK_SCALE, zmin=0, zmax=1, xgap=2, ygap=2,
+        colorscale=T.RISK_SCALE, zmin=0,
+        zmax=zmax if zmax is not None else max(0.1, float(np.nanmax(wide.values))),
+        xgap=2, ygap=2,
         colorbar=dict(tickformat=".0%", thickness=10, outlinewidth=0,
                       tickfont=dict(color=T.TEXT_2)),
-        hovertemplate="<b>%{y}</b> on %{x}<br>Superclip chance: %{z:.0%}<extra></extra>",
+        hovertemplate=f"<b>%{{y}}</b> on %{{x}}<br>{hover_label}: %{{z:.0%}}<extra></extra>",
     ))
-    fig.update_layout(height=max(380, 24 * len(wide) + 80),
-                      title="Superclip chance by driver (most at risk on top)")
+    fig.update_layout(height=max(320, 24 * len(wide) + 110), title=title)
     fig.update_xaxes(side="top", showgrid=False)
     fig.update_yaxes(showgrid=False)
     return fig
@@ -148,7 +152,7 @@ def speed_trace(a: pd.DataFrame, b: pd.DataFrame | None, name_a: str, name_b: st
     fig.update_yaxes(title="Throttle %", range=[-5, 105], row=2, col=1)
     fig.update_xaxes(title="Distance around the lap (m)", row=2, col=1)
     fig.update_layout(height=520, hovermode="x unified",
-                      title=f"Fastest lap: orange zones = {name_a} at full throttle but slowing")
+                      title=f"Fastest lap: red zones = {name_a} flat out but not gaining speed")
     return fig
 
 
@@ -157,7 +161,7 @@ def speed_trace(a: pd.DataFrame, b: pd.DataFrame | None, name_a: str, name_b: st
 # -----------------------------------------------------------------------------
 def speed_trap(laps: pd.DataFrame, highlight: str, compare: str | None) -> go.Figure:
     top = laps.groupby("driver")["speed_trap_kph"].max().sort_values()
-    colors = [T.DRIVER_A if d == highlight else T.DRIVER_B if d == compare else "#555555"
+    colors = [T.DRIVER_A if d == highlight else T.DRIVER_B if d == compare else T.MUTED
               for d in top.index]
     # dots, not bars: the axis does not start at zero, so bar length would mislead
     fig = go.Figure(go.Scatter(
@@ -206,7 +210,7 @@ def tyre_strategy(laps: pd.DataFrame, highlight: str) -> go.Figure:
     stints = (laps.groupby(["driver", "stint", "compound"])["lap_number"]
                   .agg(["min", "max"]).reset_index())
     order = laps.groupby("driver")["lap_number"].max().index.tolist()
-    labels = {d: f"<b>▶ {d}</b>" if d == highlight else d for d in order}
+    labels = {d: f"<b>{d}  (you)</b>" if d == highlight else d for d in order}
     fig = go.Figure()
     shown = set()
     for _, s in stints.iterrows():
@@ -272,4 +276,88 @@ def model_check(df: pd.DataFrame) -> go.Figure:
         ))
     fig.update_xaxes(title="Superclip chance / actual share of laps", **PCT)
     fig.update_layout(height=380, title="Prediction vs. what actually happened")
+    return fig
+
+
+# -----------------------------------------------------------------------------
+# 10. Teams: how much of the fastest lap each driver spent superclipping
+# -----------------------------------------------------------------------------
+def team_superclip(df: pd.DataFrame, highlight: str, compare: str | None) -> go.Figure:
+    """df = driver, team, clip_m. Two dots per team, joined by a line."""
+    order = df.groupby("team")["clip_m"].mean().sort_values().index.tolist()
+    fig = go.Figure()
+    for team in order:   # thin line from teammate to teammate
+        g = df[df.team == team]
+        fig.add_trace(go.Scatter(x=[g.clip_m.min(), g.clip_m.max()], y=[team, team],
+                                 mode="lines", line=dict(color=T.GRID, width=3),
+                                 hoverinfo="skip", showlegend=False))
+    colors = [T.DRIVER_A if d == highlight else T.DRIVER_B if d == compare else T.MUTED
+              for d in df.driver]
+    sizes = [14 if d in (highlight, compare) else 10 for d in df.driver]
+    # higher teammate labelled above the dot, lower one below, so names never overlap
+    rank = df.groupby("team")["clip_m"].rank(method="first")
+    positions = ["top center" if r > 1 else "bottom center" for r in rank]
+    fig.add_trace(go.Scatter(
+        x=df.clip_m, y=df.team, mode="markers+text", text=df.driver,
+        textposition=positions, textfont=dict(size=10, color=T.TEXT_2),
+        marker=dict(size=sizes, color=colors, line=dict(color=T.SURFACE, width=2)),
+        hovertemplate="<b>%{text}</b> · %{y}<br>%{x:.0f} m superclipping<extra></extra>",
+        showlegend=False,
+    ))
+    hi = max(float(df.clip_m.max()), 1.0)
+    fig.update_xaxes(title="Metres spent superclipping on the fastest lap",
+                     range=[-0.06 * hi, 1.08 * hi])
+    fig.update_yaxes(categoryorder="array", categoryarray=order, showgrid=False)
+    fig.update_layout(height=max(380, 34 * len(order) + 110),
+                      title="Superclipping by team (each dot = one driver)")
+    return fig
+
+
+# -----------------------------------------------------------------------------
+# 11. Does superclipping cost top speed?
+# -----------------------------------------------------------------------------
+def clip_vs_speed(df: pd.DataFrame, highlight: str, compare: str | None) -> go.Figure:
+    d = df.dropna(subset=["top_speed"])
+    colors = [T.DRIVER_A if x == highlight else T.DRIVER_B if x == compare else T.MUTED
+              for x in d.driver]
+    # label the chosen drivers plus the two extremes so the chart reads on its own
+    keep = {highlight, compare, d.loc[d.clip_m.idxmax(), "driver"] if len(d) else None,
+            d.loc[d.top_speed.idxmax(), "driver"] if len(d) else None}
+    fig = go.Figure(go.Scatter(
+        x=d.clip_m, y=d.top_speed, mode="markers+text",
+        text=[x if x in keep else "" for x in d.driver], textposition="top center",
+        textfont=dict(color=T.TEXT, size=11),
+        marker=dict(size=12, color=colors, line=dict(color=T.SURFACE, width=2)),
+        customdata=d[["driver", "team"]],
+        hovertemplate=("<b>%{customdata[0]}</b> · %{customdata[1]}<br>"
+                       "%{x:.0f} m superclipping<br>Top speed %{y:.0f} km/h<extra></extra>"),
+    ))
+    hi = max(float(d.clip_m.max()), 1.0) if len(d) else 1.0
+    fig.update_xaxes(title="Metres spent superclipping on the fastest lap",
+                     range=[-0.06 * hi, 1.1 * hi])
+    fig.update_yaxes(title="Best speed-trap reading (km/h)")
+    fig.update_layout(height=420, title="Superclipping vs. top speed (each dot = one driver)")
+    return fig
+
+
+# -----------------------------------------------------------------------------
+# 12. Team race pace
+# -----------------------------------------------------------------------------
+def team_pace(df: pd.DataFrame, highlight_team: str | None) -> go.Figure:
+    """df = team, median, q25, q75, gap_s (already sorted fastest first)."""
+    d = df.iloc[::-1]                                    # fastest at top
+    colors = [T.DRIVER_A if t == highlight_team else "#c9c9d1" for t in d.team]
+    fig = go.Figure(go.Scatter(
+        x=d["median"], y=d.team, mode="markers",
+        marker=dict(size=12, color=colors, line=dict(color=T.SURFACE, width=2)),
+        error_x=dict(type="data", symmetric=False, array=d.q75 - d["median"],
+                     arrayminus=d["median"] - d.q25, color=T.AXIS, thickness=2, width=0),
+        customdata=d[["gap_s", "laps"]],
+        hovertemplate=("<b>%{y}</b><br>Typical lap %{x:.3f} s<br>"
+                       "+%{customdata[0]:.3f} s to fastest team · %{customdata[1]} laps"
+                       "<extra></extra>"),
+    ))
+    fig.update_xaxes(title="Typical race lap (s) · dot = median, line = middle half of laps")
+    fig.update_yaxes(showgrid=False)
+    fig.update_layout(height=max(380, 34 * len(d) + 110), title="Race pace by team")
     return fig

@@ -13,6 +13,8 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from analysis import tag_superclip
+
 DATA_DIR = Path(__file__).parent / "data"
 
 # Which CSV feeds which part of the dashboard
@@ -52,6 +54,8 @@ def _load_all(stamps):
                 demo = make_demo_data()
             tables[name] = demo[name]
             demo_used.append(file)
+    # use the model's superclip rule on every lap trace, so all views agree
+    tables["telemetry"] = tag_superclip(tables["telemetry"])
     return tables, demo_used
 
 
