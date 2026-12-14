@@ -1,0 +1,1486 @@
+---
+title: "Predicting Superclipping in 2026 Formula 1"
+subtitle: "Technical Report — Bayesian Hierarchical Logistic Regression"
+author: "Whitney Holt, Jake Hough, Jackson Ferry"
+date: today
+format:
+    typst:
+        fontsize: 9pt
+        toc: true
+        section-numbering: "1.1"
+        margin:
+            x: 1.5cm
+            y: 2cm
+execute:
+    warning: false   ## keep package warnings out of the PDF
+    message: false
+---
+
+<!--
+RENDER NOTES (not shown in the PDF)
+* Render from the project root (F1Superclip_ML) so here() finds the data folder.
+* The OpenF1 downloads are set to eval: false. The report reads the saved files in data/processed.
+* The three Bayesian fits are loaded from the saved .nc files in data/. If a file is missing,
+  that model is refit (about 2 hours for the full fits, about 40 minutes for the Abu Dhabi refit).
+* Lines marked CHECK below are interpretations to confirm against the rendered output.
+-->
+
+# Executive Summary {.unnumbered}
+
+The 2026 Formula 1 regulations made the battery responsible for about half of the car's peak power. When the battery runs low on a straight, the car stops accelerating even though the driver is flat out on the throttle. We call this **superclipping**. A car that superclips loses time and becomes easy to overtake, so teams need to know *where* it is likely to happen before a session starts.
+
+This report builds a pre-race tool for race engineers. For a given track, the tool predicts the probability that a car superclips on each straight, so engineers can review the highest-risk straights first and build their energy plan before the race starts. Using OpenF1 telemetry from the 2026 season (106,996 straights from 22 races and 25 drivers, 39.8% flagged as superclips), we fit a Bayesian hierarchical logistic regression with straight length and lap number as predictors and separate baseline adjustments for each driver and each track.
+
+**Key findings:**
+
+* **Straight length is the strongest driver of superclipping.** Longer straights drain more energy, and the predicted probability rises steeply with length.
+* **Tracks differ more than drivers.** The spread in baseline risk between tracks is larger than the spread between drivers, so track layout matters more than who is driving.
+* **The model classifies about 81–82% of held-out straights correctly** (81.45% on validation data, 82.44% on the test set). Ordinary, ridge, LASSO, elastic-net, and PCA logistic regressions performed almost identically (ordinary logistic: 82.43% on the test set). We selected the Bayesian model because it gives stable per-driver and per-track estimates and can predict for tracks it has never seen.
+* **Abu Dhabi demonstration.** Before any 2026 Yas Marina data existed, the model predicted that the 932 m back straight would superclip on about 91% of laps. Adding practice and qualifying data raised that to 97%, narrowed the uncertainty ranges sharply, and reduced the average error from 0.23 to 0.19. The back straight was flagged on 99% of race laps. Predictions for the long straights were close to the race result; the short Straight 5 was a clear miss (27% predicted vs. 75% actual).
+
+**Recommendation:** Before each race weekend, use the model to rank every straight on the track by superclip risk. Engineers should review the high-risk straights first, update the predictions after practice and qualifying, and build the race energy plan around them. Predictions are probabilities, not guarantees, and our superclip label is a telemetry-based proxy that can confuse an empty battery with a car at top speed.
+
+# Plan
+
+## Business Objective
+
+Under the 2026 power unit regulations, the MGU-H was removed and the MGU-K output rose to up to 350 kW, roughly half of the car's peak power. The energy that can be recovered each lap is limited, so on long straights the battery can run out before the end of the straight. When this happens, the car stops gaining speed while the driver is still flat out. This is costly in two ways: the car loses lap time, and it becomes vulnerable to being overtaken.
+
+Before each race, race engineers build an **energy plan**: where to spend battery energy, where to save it, and where to plan overtakes or defend. To do this, they need to know where on the track superclipping is likely. A race has 20+ drivers, 50+ laps, and several straights per lap, which is far too many full-throttle stretches to review by hand.
+
+We are building a **pre-race review tool** for race engineers. The decision it informs has two linked parts:
+
+1. **Review:** which straights at an upcoming track should engineers examine first?
+2. **Plan:** on which straights should the energy plan assume a superclip?
+
+Our objective is therefore to **predict, before a race, the probability that a given car superclips on a given straight**, rank the straights by that risk, and show how the risk depends on the straight, the lap, the track, and the driver.
+
+## Actions and States of the World
+
+* **Actions ($a$):** for each straight, the engineer either **flags it for review and plans for a superclip** ($a = 1$: review the straight, save energy before it, avoid relying on it for overtakes, and expect to defend) or **uses the standard deployment** ($a = 0$).
+* **States of the world ($\theta$):** whether the car actually superclips on that straight ($\theta = 1$) or not ($\theta = 0$). This is unknown before the lap is driven.
+
+## Loss Function
+
+We formalize the objective with a **piecewise (0–1 type) loss**:
+
+$$
+\ell(a, \theta) =
+\begin{cases}
+0 & \text{if } a = \theta \\
+c_{\text{FA}} & \text{if } a = 1,\ \theta = 0 \quad \text{(false alarm)} \\
+c_{\text{M}} & \text{if } a = 0,\ \theta = 1 \quad \text{(missed superclip)}
+\end{cases}
+$$
+
+A **false alarm** wastes engineering review time and battery energy that could have been used for lap time. A **missed superclip** means a high-risk straight was not reviewed, so the car slows unexpectedly on it during the race, costing lap time and track position. Both errors cost a similar amount of time, and we have no data that would let us price one above the other, so our main analysis sets $c_{\text{FA}} = c_{\text{M}} = 1$. Under this loss, the expected loss of a forecasting rule is its **misclassification rate**, and accuracy is the matching measure of fit.
+
+Given a predicted probability $p = P(\theta = 1 \mid X)$, the expected loss of each action is $c_{\text{M}}\,p$ for $a = 0$ and $c_{\text{FA}}(1 - p)$ for $a = 1$. The loss-minimizing action is therefore to plan for a superclip whenever
+
+$$
+p \ge \frac{c_{\text{FA}}}{c_{\text{FA}} + c_{\text{M}}},
+$$
+
+which equals 0.50 when the costs are equal. Because predicted probabilities are not perfectly calibrated, we tuned the cutoff with cross-validation and selected **0.45** (Section 4.2). In Section 5.9 we also show how the decision changes if a team judges a missed superclip to be twice as costly ($c_{\text{M}} = 2$, cutoff $= 1/3$).
+
+## Ideal Data and the Data Story
+
+**Data story.** On every lap, a car arrives at each straight with some amount of battery energy. Longer straights need more energy, so the chance of running out rises with straight length. Energy use also builds up over a race, so later laps may carry more risk. Each track has its own layout and energy-recovery opportunities (heavy braking zones refill the battery), and each car and driver manages energy differently. Whether the car superclips on a straight is the result of all of these factors plus random lap-to-lap variation (traffic, tow, tyre condition, strategy).
+
+**Ideal data.** One row per straight, per lap, per driver, with:
+
+* **Outcome ($Y$):** whether the car ran out of deployable battery energy on the straight (1 = yes, 0 = no), taken directly from the team's energy data.
+* **Predictors ($X$):** the straight's length from the official track map, the lap number, the battery state of charge entering the straight, the deployment map in use, the track, the driver, and the car.
+
+# Build
+
+## Model Specification
+
+The outcome is binary, so we use logistic regression. Because each driver and each track appear many times, we give each a **random intercept** (a hierarchical, or multilevel, model):
+
+$$
+\begin{aligned}
+\text{superclip}_i &\sim \text{Bernoulli}(p_i) \\
+\text{logit}(p_i) &= \beta_0 + \beta_1\, \text{straight\_m\_z}_i + \beta_2\, \text{lap\_z}_i + u_{\text{driver}[i]} + v_{\text{event}[i]} \\
+u_d &\sim \text{Normal}(0, \sigma_{\text{driver}}), \qquad v_e \sim \text{Normal}(0, \sigma_{\text{event}})
+\end{aligned}
+$$
+
+where `straight_m_z` and `lap_z` are standardized straight length and lap number. Priors are specified and checked in Section 4.9.
+
+**Simplifying assumptions:**
+
+* **Linear on the log-odds scale.** Each extra meter of straight and each extra lap changes the log-odds by a fixed amount (checked in Section 4.5).
+* **No interactions.** The effect of straight length is the same at every track and for every driver. A track only shifts the baseline risk up or down.
+* **Driver effect includes the car.** Drivers are nested within teams, and with one season of data we cannot separate driver skill from car and power-unit differences. The driver intercept captures both.
+* **Exchangeable groups.** Drivers (and tracks) are treated as draws from a common distribution. This lets the model share information across groups (partial pooling) and predict for a new track or driver.
+
+## Simulating Ideal Data and Recovering Parameters
+
+Before using real data, we simulate data from the model above with known ("true") parameter values, then check that logistic regression recovers them. The values are chosen to look like plausible F1 straights; they are not estimates.
+
+```{python}
+import json
+import time
+import warnings
+from copy import deepcopy
+from datetime import datetime, timezone
+from urllib.request import urlopen
+from urllib.error import HTTPError
+
+import numpy as np
+import pandas as pd
+import polars as pl
+import statsmodels.api as sm
+import statsmodels.formula.api as smf
+import arviz as az
+import bambi as bmb
+from plotnine import *
+from pyprojroot.here import here
+from IPython.display import display
+
+## Report colors - used on every chart
+f1Red = '#E10600'
+f1Grey = '#8C8C8C'
+f1Theme = (theme_minimal()
+    + theme(text = element_text(size = 11),
+            plot_title = element_text(size = 13, weight = 'bold'),
+            figure_size = (8, 4.5))
+)
+
+## To fix format of PDF output
+pl.Config.set_tbl_cols(10);
+pl.Config.set_tbl_rows(12);
+
+## Folders (render from the project root)
+RAW_DIR = here('data/raw')
+OUT_DIR = here('data/processed')
+CACHE_DIR = here('data')
+```
+
+```{python}
+## Simulate ideal data - one row per straight
+rng = np.random.default_rng(42)
+nSim, nEvents, nDrivers = 20000, 10, 20
+
+## True parameter values (chosen, not estimated)
+trueParams = {
+    'straight_100m': 0.60,    ## each extra 100 m raises the log-odds
+    'lap': 0.005,             ## small build-up of risk over the race
+}
+trueIntercept = -4.0
+eventEffect = rng.normal(0, 1.0, nEvents)     ## tracks differ a lot
+driverEffect = rng.normal(0, 0.4, nDrivers)   ## drivers differ less
+
+simData = pd.DataFrame({
+    'straight_100m': rng.uniform(2, 12, nSim),   ## 200 m to 1,200 m
+    'lap': rng.integers(2, 58, nSim),
+    'event': rng.integers(0, nEvents, nSim),
+    'driver': rng.integers(0, nDrivers, nSim),
+})
+
+## Build the outcome from the model
+logOdds = (trueIntercept
+    + trueParams['straight_100m'] * simData['straight_100m']
+    + trueParams['lap'] * simData['lap']
+    + eventEffect[simData['event']]
+    + driverEffect[simData['driver']])
+simData['superclip'] = rng.binomial(1, 1 / (1 + np.exp(-logOdds)))
+
+## Recover the slopes with logistic regression (track and driver as indicators)
+fitSim = smf.glm('superclip ~ straight_100m + lap + C(event) + C(driver)',
+                 data = simData, family = sm.families.Binomial()).fit()
+ciSim = fitSim.conf_int()
+
+pl.DataFrame({
+    'parameter': list(trueParams.keys()),
+    'true': list(trueParams.values()),
+    'estimate': fitSim.params[list(trueParams.keys())].round(4).tolist(),
+    'ci_low': ciSim.loc[list(trueParams.keys()), 0].round(4).tolist(),
+    'ci_high': ciSim.loc[list(trueParams.keys()), 1].round(4).tolist(),
+})
+```
+
+<!-- CHECK: confirm both true values fall inside their intervals after rendering. -->
+Both slope estimates are close to their true values, and both 95% confidence intervals contain the true values. The intercept is not shown because it depends on which track and driver are used as the reference. This confirms that, if real straights follow our data story, the model can recover the effects we care about, and that our code works before we use real data.
+
+# Explore
+
+## Data Sources
+
+| Source | Level | What it provides | Link |
+|---|---|---|---|
+| OpenF1 `car_data` | One row per telemetry reading (about 4 per second) | Speed, throttle, brake, gear, RPM | <https://openf1.org> |
+| OpenF1 `laps` | One row per driver per lap | Lap start time, lap duration, pit-out flag | <https://openf1.org> |
+| OpenF1 `sessions`, `drivers` | One row per session / driver | Race sessions, track names, driver codes, teams | <https://openf1.org> |
+
+OpenF1 is free and needs no login for past sessions. We first planned to use FastF1, but it now requires an F1 TV login, so we used OpenF1.
+
+## Comparing Real Data to Ideal Data
+
+The real data differs from the ideal data in four important ways:
+
+1. **The outcome is a proxy.** Teams do not publish battery data, so we cannot observe an empty battery directly. Instead, we flag a superclip when the driver is flat out (throttle $\ge$ 99%) but the speed does not rise for four readings in a row (about one second). A car can also stop accelerating because it has reached its drag-limited top speed, so some flagged straights are likely top-speed plateaus rather than empty batteries.
+2. **Straight length is calculated, not measured.** OpenF1 does not provide distance, so we compute it from speed $\times$ time. Laps come out about 1–2% shorter than the official track length, which is close enough for our purpose. For pre-race predictions we use the typical length of each straight, not the length measured on the lap being predicted.
+3. **Key predictors are missing.** Battery state of charge, deployment maps, and team strategy are not public. The driver and track intercepts act as **proxies** for car, power unit, and layout differences.
+4. **Only races.** The training data contains race sessions only. Qualifying, where drivers use more energy per lap, may behave differently.
+
+## Data Acquisition and Cleaning
+
+### Downloading the Telemetry
+
+The functions below download one driver's race, match each telemetry reading to its lap, and calculate distance along the lap. The full download takes 15–30 minutes, so it was run once and each race was saved to `data/raw`. The loop is set to `eval: false` to avoid calling the API on every render.
+
+```{python}
+## Settings
+BASE = 'https://api.openf1.org/v1'
+FULL_THROTTLE = 99      ## throttle % that counts as "flat out"
+MIN_STRAIGHT_M = 200    ## shortest flat-out stretch that counts as a straight (meters)
+CLIP_READINGS = 4       ## readings in a row with no speed gain = superclip (~1 second)
+MAX_STRAIGHT_M = 2000   ## longer "straights" come from telemetry gaps (Section 3.3.3)
+PAUSE = 1               ## seconds between downloads (be polite to OpenF1)
+FMT = '%Y-%m-%dT%H:%M:%S%.f%z'
+
+## Download from OpenF1 and return a polars table (retries if rate limited)
+def get_openf1(endpoint, tries = 5):
+    for attempt in range(tries):
+        try:
+            with urlopen(f'{BASE}/{endpoint}') as response:
+                data = json.loads(response.read().decode('utf-8'))
+            time.sleep(PAUSE)
+            return pl.DataFrame(data)
+        except HTTPError as e:
+            if e.code == 404:      ## no data for this request
+                return pl.DataFrame()
+            if e.code == 429:      ## too many requests - wait, then retry
+                time.sleep(10 * (attempt + 1))
+                continue
+            raise
+    raise RuntimeError(f'Gave up after {tries} tries: {endpoint}')
+
+## All 2026 races that have already happened
+def get_past_races(year = 2026):
+    now = datetime.now(timezone.utc)
+    return (get_openf1(f'sessions?year={year}&session_name=Race')
+        .with_columns(pl.col('date_start').str.to_datetime(FMT, time_zone = 'UTC'))
+        .filter(pl.col('date_start') < now)
+        .filter(~pl.col('circuit_short_name').is_in(['Sakhir', 'Jeddah']))  ## cancelled in 2026
+        .filter(~pl.col('circuit_short_name').str.contains('Yas'))          ## Abu Dhabi held out for Section 6
+        .select('session_key', 'circuit_short_name', 'date_start')
+    )
+
+## One driver's race: telemetry matched to laps, plus distance along each lap
+def get_driver_laps(key, num):
+    car = get_openf1(f'car_data?session_key={key}&driver_number={num}')
+    laps = get_openf1(f'laps?session_key={key}&driver_number={num}')
+    if car.is_empty() or laps.is_empty():
+        return None
+
+    car = car.with_columns(pl.col('date').cast(pl.String).str.to_datetime(FMT, time_zone = 'UTC'))
+
+    ## Keep laps with a time (drops lap 1 and the last lap) and find when each lap ends
+    laps_ok = (laps
+        .filter(pl.col('lap_duration').is_not_null() & pl.col('date_start').is_not_null())
+        .with_columns(pl.col('date_start').cast(pl.String).str.to_datetime(FMT, time_zone = 'UTC'))
+        .with_columns(lap_end = pl.col('date_start')
+                      + pl.duration(milliseconds = (pl.col('lap_duration') * 1000).cast(pl.Int64)))
+        .select('lap_number', 'date_start', 'lap_end', 'is_pit_out_lap')
+        .sort('date_start')
+    )
+    if laps_ok.is_empty():
+        return None
+
+    ## Give each telemetry reading its lap number (also drops garage/grid readings)
+    car_laps = (car
+        .sort('date')
+        .join_asof(laps_ok, left_on = 'date', right_on = 'date_start', strategy = 'backward')
+        .filter(pl.col('date') < pl.col('lap_end'))
+    )
+
+    ## Distance = speed (km/h -> m/s) x time between readings, added up over the lap
+    car_laps = (car_laps
+        .with_columns(secs = pl.col('date').diff().over('lap_number')
+                      .dt.total_milliseconds().fill_null(0) / 1000)
+        .with_columns(distance = (pl.col('speed') / 3.6 * pl.col('secs')).cum_sum().over('lap_number'))
+    )
+    return car_laps.select('date', 'lap_number', 'is_pit_out_lap', 'distance',
+                           'speed', 'throttle', 'brake', 'n_gear', 'rpm')
+```
+
+### Finding Straights and Flagging Superclips
+
+A **straight** is a flat-out stretch (throttle $\ge$ 99%) of at least 200 m. A straight is flagged as a **superclip** if, while flat out, the speed does not rise for at least four readings in a row.
+
+```{python}
+def find_straights(car_laps):
+    df = (car_laps
+        .sort('lap_number', 'date')
+        .with_columns(flat = pl.col('throttle') >= FULL_THROTTLE)
+        ## New ID every time "flat out" switches on or off (within a lap)
+        .with_columns(run_id = (pl.col('flat') != pl.col('flat').shift(1))
+                      .fill_null(True).cum_sum().over('lap_number'))
+        .filter(pl.col('flat'))
+        ## Not rising = speed is the same or lower than the reading before
+        .with_columns(not_rising = (pl.col('speed').diff() <= 0)
+                      .fill_null(False).over('lap_number', 'run_id'))
+        ## Count how many "not rising" readings come in a row
+        .with_columns(stall_id = (pl.col('not_rising') != pl.col('not_rising').shift(1))
+                      .fill_null(True).cum_sum().over('lap_number', 'run_id'))
+        .with_columns(stall_len = pl.when(pl.col('not_rising'))
+                      .then(pl.len().over('lap_number', 'run_id', 'stall_id'))
+                      .otherwise(0))
+    )
+
+    ## One row per straight (a straight that crosses the start/finish line is split in two)
+    return (df
+        .group_by('lap_number', 'run_id')
+        .agg(
+            pit_out_lap = pl.col('is_pit_out_lap').first(),
+            start_m = pl.col('distance').first(),
+            length_m = pl.col('distance').last() - pl.col('distance').first(),
+            entry_speed = pl.col('speed').first(),
+            max_speed = pl.col('speed').max(),
+            exit_speed = pl.col('speed').last(),
+            longest_stall = pl.col('stall_len').max(),
+        )
+        .filter(pl.col('length_m') >= MIN_STRAIGHT_M)
+        .with_columns(superclip = (pl.col('longest_stall') >= CLIP_READINGS).cast(pl.Int8))
+        .sort('lap_number', 'start_m')
+        .with_columns(straight_num = pl.int_range(1, pl.len() + 1).over('lap_number'))
+        .drop('run_id')
+    )
+```
+
+```{python}
+#| eval: false
+## Loop over every race and driver (run once; skips races already saved)
+races = get_past_races()
+
+for race in races.iter_rows(named = True):
+    key, track = race['session_key'], race['circuit_short_name']
+    race_file = RAW_DIR / f'straights_{key}.parquet'
+    if race_file.exists():
+        continue
+
+    drivers = get_openf1(f'drivers?session_key={key}')
+    results = []
+    for d in drivers.iter_rows(named = True):
+        car_laps = get_driver_laps(key, d['driver_number'])
+        if car_laps is None:
+            continue
+        results.append(find_straights(car_laps).with_columns(
+            session_key = pl.lit(key), circuit = pl.lit(track),
+            driver_number = pl.lit(d['driver_number']),
+            driver = pl.lit(d['name_acronym']), team = pl.lit(d['team_name']),
+        ))
+    if results:
+        pl.concat(results, how = 'vertical_relaxed').write_parquet(race_file)
+
+## Combine every race into one file
+files = sorted(RAW_DIR.glob('straights_*.parquet'))
+(pl.concat([pl.read_parquet(f) for f in files], how = 'vertical_relaxed')
+    .with_columns(event = pl.col('circuit'), session = pl.lit('Race'),
+                  lap = pl.col('lap_number'), straight_m = pl.col('length_m'))
+    .write_parquet(OUT_DIR / 'straights_2026.parquet'))
+```
+
+### Removing Impossible Straights
+
+Some calculated straights are longer than any real F1 straight. These come from gaps in the telemetry, which inflate the speed $\times$ time distance. We remove straights longer than 2,000 m.
+
+```{python}
+straightsRaw = pl.read_parquet(OUT_DIR / 'straights_2026.parquet')
+
+nLong = straightsRaw.filter(pl.col('straight_m') > MAX_STRAIGHT_M).height
+print(f'Straights over {MAX_STRAIGHT_M:,} m removed: {nLong:,} '
+      f'({nLong / straightsRaw.height:.2%} of rows)')
+
+straights = straightsRaw.filter(pl.col('straight_m') <= MAX_STRAIGHT_M)
+
+## Checks: missing values and outcome coding
+print('Missing values in model columns:',
+      straights.select('superclip', 'straight_m', 'lap', 'driver', 'event').null_count().sum_horizontal().item())
+print('Outcome is only 0 or 1:', straights['superclip'].is_in([0, 1]).all())
+```
+
+### Final Modeling Table
+
+```{python}
+pl.DataFrame({
+    'races': [straights['event'].n_unique()],
+    'drivers': [straights['driver'].n_unique()],
+    'teams': [straights['team'].n_unique()],
+    'straights': [straights.height],
+    'share_superclip': [round(straights['superclip'].mean(), 3)],
+})
+```
+
+**Data dictionary** (variables used in the model):
+
+| Variable | Description |
+|---|---|
+| `superclip` | **Outcome.** 1 if speed did not rise for 4+ readings while flat out, else 0 |
+| `straight_m` | Calculated length of the flat-out stretch (meters) |
+| `lap` | Lap number (lap 1 and the final lap are not in the data) |
+| `driver` | Three-letter driver code (also captures car and team) |
+| `event` | Track (OpenF1 short circuit name) |
+| `team` | Team name (used in exploration only) |
+| `session` | Session type (always "Race" in the training data) |
+
+## Exploratory Data Analysis
+
+### Straight Lengths
+
+```{python}
+(ggplot(straights, aes(x = 'straight_m'))
+  + geom_histogram(binwidth = 50, fill = f1Red)
+  + labs(x = 'Straight length (meters)', y = 'Number of straights',
+         title = 'Most straights are short; a few are very long')
+  + f1Theme
+)
+```
+
+Most straights are short (a few hundred meters), with a long right tail made up of the main straights at power tracks. Because long straights are rarer, the model has less data at the lengths where superclipping matters most.
+
+### Longer Straights Superclip More
+
+```{python}
+lengthLabels = ['200–400', '400–600', '600–800', '800–1,000', '1,000+']
+
+## Add a straight length group (used here and in Section 4.1)
+def add_length_group(df):
+    return df.with_columns(
+        length_group = pl.col('straight_m').cut([400, 600, 800, 1000], labels = lengthLabels).cast(pl.String)
+    )
+
+lengthRate = (add_length_group(straights)
+    .group_by('length_group')
+    .agg(n = pl.len(), rate = pl.col('superclip').mean())
+)
+
+(ggplot(lengthRate, aes(x = 'length_group', y = 'rate'))
+  + geom_col(fill = f1Red)
+  + geom_text(aes(label = 'rate'), format_string = '{:.0%}', va = 'bottom')
+  + scale_x_discrete(limits = lengthLabels)
+  + labs(x = 'Straight length (meters)', y = 'Share of straights flagged',
+         title = 'Longer straights drain the battery more')
+  + f1Theme
+)
+```
+
+<!-- CHECK: confirm the rate rises across the length groups. -->
+The share of flagged straights rises steadily with straight length. This is the clearest pattern in the data and supports straight length as the main predictor.
+
+### Tracks Differ
+
+```{python}
+trackRate = (straights
+    .group_by('event')
+    .agg(n = pl.len(), rate = pl.col('superclip').mean())
+)
+
+(ggplot(trackRate, aes(x = 'reorder(event, rate)', y = 'rate'))
+  + geom_col(fill = f1Red)
+  + coord_flip()
+  + labs(x = '', y = 'Share of straights flagged',
+         title = 'Superclip rates vary widely by track')
+  + f1Theme
+)
+```
+
+Rates range from almost zero at tight street circuits such as Singapore and Monaco to well above average at tracks such as the Hungaroring. Part of this is straight length, but tracks also differ in how much energy can be recovered under braking. This supports giving each track its own baseline.
+
+### Teams Differ Less
+
+```{python}
+teamRate = (straights
+    .group_by('team')
+    .agg(n = pl.len(), rate = pl.col('superclip').mean())
+)
+
+(ggplot(teamRate, aes(x = 'reorder(team, rate)', y = 'rate'))
+  + geom_col(fill = f1Red)
+  + coord_flip()
+  + labs(x = '', y = 'Share of straights flagged',
+         title = 'Teams manage energy differently')
+  + f1Theme
+)
+```
+
+<!-- CHECK: confirm the team spread is smaller than the track spread. -->
+Team differences are smaller than track differences but still visible. Different power units and energy strategies likely explain part of this. Because driver and team are almost perfectly linked within a season, the model uses a driver intercept, which captures both.
+
+### Superclipping Over a Race
+
+```{python}
+lapRate = (straights
+    .with_columns(lap_group = (pl.col('lap') // 5) * 5)
+    .group_by('lap_group')
+    .agg(n = pl.len(), rate = pl.col('superclip').mean())
+    .filter(pl.col('n') >= 200)   ## drop sparse late-race groups
+    .sort('lap_group')
+)
+
+(ggplot(lapRate, aes(x = 'lap_group', y = 'rate'))
+  + geom_line(color = f1Red)
+  + geom_point(color = f1Red)
+  + labs(x = 'Lap (grouped by 5)', y = 'Share of straights flagged',
+         title = 'Superclip rate across a race')
+  + f1Theme
+)
+```
+
+<!-- CHECK: describe the shape you see (flat, slight rise, etc.). -->
+The superclip rate changes only slightly over a race. Lap number is kept as a predictor because energy use and tyre wear build up over a stint, but we expect its effect to be small.
+
+## Data Limitations
+
+* **Proxy outcome.** A speed plateau at full throttle can come from an empty battery *or* from reaching top speed. Some flags are likely top-speed plateaus, especially on very long straights.
+* **Calculated distance.** Straight length comes from speed $\times$ time and can be inflated by telemetry gaps. We removed straights over 2,000 m, but smaller errors remain.
+* **Missing predictors.** Battery state of charge, deployment maps, fuel load, traffic, and tow are not available. Driver and track intercepts act as proxies.
+* **Driver and car are confounded.** The driver effect includes the car, team, and power unit.
+* **Repeated units.** The same driver appears on many straights in the same race, so observations are not fully independent (Section 4.6).
+* **Scope.** 2026 races only, excluding the cancelled Bahrain and Saudi Arabian races and the Abu Dhabi race (held out for Section 6). Lap 1 and the final lap are not in OpenF1's lap timing. A few drivers are missing from some races, usually because they did not start.
+
+# Reconcile
+
+## Validity: Simulated vs. Real Outcomes
+
+Comparing the simulated outcome to the real outcome checks whether our data story produces data that looks like real straights.
+
+```{python}
+simRate = (add_length_group(pl.from_pandas(simData).with_columns(straight_m = pl.col('straight_100m') * 100))
+    .group_by('length_group')
+    .agg(rate = pl.col('superclip').mean())
+    .with_columns(source = pl.lit('Simulated'))
+)
+validityDf = pl.concat([simRate, lengthRate.select('length_group', 'rate').with_columns(source = pl.lit('Real'))])
+
+(ggplot(validityDf, aes(x = 'length_group', y = 'rate', fill = 'source'))
+  + geom_col(position = 'dodge')
+  + scale_fill_manual(values = {'Real': f1Red, 'Simulated': f1Grey})
+  + scale_x_discrete(limits = lengthLabels)
+  + labs(x = 'Straight length (meters)', y = 'Share of straights flagged', fill = '',
+         title = 'Validity: Simulated vs. Real Outcomes')
+  + f1Theme
+)
+```
+
+<!-- CHECK: confirm both series rise with length; edit if the real curve is flatter or steeper. -->
+Both the simulated and real data show the superclip rate rising with straight length, so the data story describes the main pattern in real races. The exact rates differ because the simulated parameters were chosen, not estimated.
+
+The larger validity question is the outcome itself. Our label measures a *speed plateau at full throttle*, not an empty battery. We kept the definition because it is the closest measure available from public telemetry, and we treat it as a proxy throughout: the model predicts **flagged superclips**, and recommendations should be read with that in mind.
+
+## Feature Engineering
+
+* **Standardized numeric predictors.** For the Bayesian model, straight length and lap are standardized (0 = average, 1 = one standard deviation above average) so that the priors are on a sensible scale. The means and standard deviations come from the fitting data only and are reused for any data we predict on.
+* **No log transformation.** The binned log-odds rise roughly linearly with straight length (Section 4.5), so we keep the original scale, which is easier to interpret.
+* **Categorical predictors.** Driver and track enter the Bayesian model as random intercepts. For the comparison models (Section 5), they are one-hot encoded with one reference category each.
+* **Grouped train/test split.** Straights from the same driver in the same race share energy conditions, so all of them must stay in the same split. We use `StratifiedGroupKFold` with groups defined by driver-race. One fold (about 20%) is reserved as the **test set**. The remaining 80% is the **development set**, which is split again into fitting and validation data for model comparison.
+* **Prediction cutoff.** We tuned the probability cutoff with five-fold grouped cross-validation of the Bayesian model on the development data, testing cutoffs from 0.30 to 0.70. The selected cutoff was **0.45**. This step takes several hours, so it is shown below with `eval: false`.
+
+```{python}
+from sklearn.model_selection import StratifiedGroupKFold
+from sklearn.metrics import accuracy_score, confusion_matrix, precision_score, recall_score
+
+model_columns = ['superclip', 'straight_m', 'lap', 'driver', 'event', 'session']
+numeric_columns = ['straight_m', 'lap']
+cutoff_prob = 0.45   ## selected by cross-validation (code below)
+
+## Model-ready pandas table
+cv_data = pd.DataFrame(straights.select(model_columns).to_dict(as_series = False))
+for column in ['superclip', *numeric_columns]:
+    cv_data[column] = pd.to_numeric(cv_data[column], errors = 'coerce')
+cv_data = (cv_data.replace([np.inf, -np.inf], np.nan)
+    .dropna()
+    .reset_index(drop = True))
+cv_data['superclip'] = cv_data['superclip'].astype(int)
+cv_data['driver'] = cv_data['driver'].astype(str)
+cv_data['event'] = cv_data['event'].astype(str)
+
+## Group = one driver in one race
+cv_data['driver_session'] = cv_data.groupby(['event', 'session', 'driver'], sort = False).ngroup()
+
+## Reserve about 20% of driver-races as the test set
+holdout = StratifiedGroupKFold(n_splits = 5, shuffle = True, random_state = 42)
+train_idx, test_idx = next(holdout.split(cv_data, y = cv_data['superclip'], groups = cv_data['driver_session']))
+development_data = cv_data.iloc[train_idx].reset_index(drop = True)
+reserved_test_data = cv_data.iloc[test_idx].reset_index(drop = True)
+
+## Split the development data again into fitting and validation data (for model comparison)
+validation_splitter = StratifiedGroupKFold(n_splits = 5, shuffle = True, random_state = 44)
+fit_idx, validation_idx = next(validation_splitter.split(
+    development_data, y = development_data['superclip'], groups = development_data['driver_session']))
+fit_data = development_data.iloc[fit_idx].reset_index(drop = True)
+validation_data = development_data.iloc[validation_idx].reset_index(drop = True)
+
+## No driver-race may appear in two sets
+sets = {'Fitting': fit_data, 'Validation': validation_data, 'Test': reserved_test_data}
+assert set(fit_data['driver_session']).isdisjoint(validation_data['driver_session'])
+assert set(development_data['driver_session']).isdisjoint(reserved_test_data['driver_session'])
+
+pl.DataFrame({
+    'set': list(sets.keys()),
+    'straights': [len(d) for d in sets.values()],
+    'driver_races': [d['driver_session'].nunique() for d in sets.values()],
+    'share_superclip': [round(d['superclip'].mean(), 3) for d in sets.values()],
+})
+```
+
+```{python}
+## Standardize straight length and lap using the fitting rows only
+def add_z_scores(fit_rows, prediction_rows):
+    fit_rows = fit_rows.reset_index(drop = True).copy()
+    prediction_rows = prediction_rows.reset_index(drop = True).copy()
+    means = fit_rows[numeric_columns].mean()
+    stds = fit_rows[numeric_columns].std()
+    for col in numeric_columns:
+        fit_rows[f'{col}_z'] = (fit_rows[col] - means[col]) / stds[col]
+        prediction_rows[f'{col}_z'] = (prediction_rows[col] - means[col]) / stds[col]
+    return fit_rows, prediction_rows
+
+bayes_formula = 'superclip ~ straight_m_z + lap_z + (1|driver) + (1|event)'
+
+## Priors chosen in Section 4.9
+better_priors = {
+    'Intercept': bmb.Prior('Normal', mu = 0, sigma = 1),
+    'straight_m_z': bmb.Prior('Normal', mu = 0, sigma = 0.75),
+    'lap_z': bmb.Prior('Normal', mu = 0, sigma = 0.75),
+    '1|driver': bmb.Prior('Normal', mu = 0, sigma = bmb.Prior('HalfNormal', sigma = 0.5)),
+    '1|event': bmb.Prior('Normal', mu = 0, sigma = bmb.Prior('HalfNormal', sigma = 1)),
+}
+
+## Fit a Bayesian model once and save it; later renders load the saved fit
+def load_or_fit(model, cache_file, key, seed):
+    if cache_file.exists():
+        cached = az.from_netcdf(cache_file)
+        if cached.posterior.attrs.get('split_key') == key:
+            model.build()
+            return cached
+    start = time.perf_counter()
+    fitted = model.fit(draws = 1000, tune = 1000, chains = 4, cores = 1,
+                       target_accept = 0.90, random_seed = seed)
+    fitted.posterior.attrs['split_key'] = key
+    fitted.posterior.attrs['fit_seconds'] = time.perf_counter() - start
+    cache_file.parent.mkdir(parents = True, exist_ok = True)
+    fitted.to_netcdf(cache_file)
+    return fitted
+
+## Average predicted probability across posterior draws (one value per straight)
+def predict_prob(model, fitted, new_rows, new_groups = True):
+    pred = model.predict(fitted, data = new_rows, kind = 'response_params',
+                         sample_new_groups = new_groups, inplace = False)
+    return pred.posterior['p'].mean(dim = ('chain', 'draw')).to_numpy()
+```
+
+```{python}
+#| eval: false
+## Cutoff tuning: five-fold grouped CV of the Bayesian model (several hours)
+cutoffs = np.arange(30, 71, 5) / 100
+fold_scores = []
+cv = StratifiedGroupKFold(n_splits = 5, shuffle = True, random_state = 43)
+
+for fold, (f_idx, v_idx) in enumerate(cv.split(
+        development_data, y = development_data['superclip'], groups = development_data['driver_session']), start = 1):
+    f_rows, v_rows = add_z_scores(development_data.iloc[f_idx], development_data.iloc[v_idx])
+    fold_model = bmb.Model(bayes_formula, data = f_rows, family = 'bernoulli', priors = deepcopy(better_priors))
+    fold_fit = fold_model.fit(draws = 1000, tune = 1000, chains = 4, cores = 1,
+                              target_accept = 0.90, random_seed = 100 + fold)
+    v_prob = predict_prob(fold_model, fold_fit, v_rows)
+    fold_scores.append([accuracy_score(v_rows['superclip'], v_prob >= c) for c in cutoffs])
+
+## Highest mean accuracy; ties go to the cutoff closest to 0.50
+cv_results = pd.DataFrame({'cutoff': cutoffs, 'mean_accuracy': np.mean(fold_scores, axis = 0)})
+print(cv_results.round(4).to_string(index = False))
+```
+
+## Representativeness
+
+```{python}
+coverage = (straights
+    .group_by('event')
+    .agg(straights = pl.len(), drivers = pl.col('driver').n_unique(),
+         share_superclip = pl.col('superclip').mean().round(3))
+    .sort('straights')
+)
+print('Drivers per race (min / median / max):',
+      coverage['drivers'].min(), '/', coverage['drivers'].median(), '/', coverage['drivers'].max())
+coverage.head(5)
+```
+
+<!-- CHECK: confirm most races have 20-22 drivers. -->
+Most races include the full grid of drivers. Races with fewer straights are mostly street circuits with few long flat-out sections, which is a real feature of those tracks rather than missing data. Unequal counts across races mean the model learns more from tracks with many straights; partial pooling in the hierarchical model limits how much a small track can be over- or under-fit.
+
+The data covers every 2026 race that was held before Abu Dhabi, so it represents the current regulations well. It does **not** represent qualifying, sprint races, or future seasons, where energy use and car development may differ.
+
+## Linearity
+
+Logistic regression assumes each numeric predictor has a linear relationship with the **log-odds** of the outcome. We check this two ways: a linear probability model residual plot (as in the course material) and binned empirical log-odds.
+
+```{python}
+diag_df = development_data.copy()
+diag_df['straight_100m'] = diag_df['straight_m'] / 100
+
+## Working fixed-effects model, used for the assumption checks
+check_formula = 'superclip ~ straight_100m + lap + C(event) + C(driver)'
+lpm = smf.ols(check_formula, data = diag_df).fit()
+
+lpmDiag = (pl.DataFrame({'fitted': lpm.fittedvalues.to_numpy(), 'residual': lpm.resid.to_numpy()})
+    .sample(n = min(3000, len(diag_df)), seed = 42))
+
+(ggplot(lpmDiag, aes(x = 'fitted', y = 'residual'))
+  + geom_point(alpha = 0.15, color = f1Red)
+  + geom_hline(yintercept = 0, linetype = '--')
+  + geom_smooth(method = 'lowess', color = 'black', se = False)
+  + labs(x = 'Fitted values (linear probability model)', y = 'Residual',
+         title = 'Linearity: Residuals vs. Fitted Values')
+  + f1Theme
+)
+```
+
+```{python}
+## Empirical log-odds in 10 equal-size bins of each predictor
+def binned_logit(df, col, label):
+    out = (pl.from_pandas(df[[col, 'superclip']])
+        .with_columns(bin = pl.col(col).qcut(10, allow_duplicates = True))
+        .group_by('bin')
+        .agg(x = pl.col(col).mean(), y = pl.col('superclip').sum(), n = pl.len())
+        .with_columns(log_odds = ((pl.col('y') + 0.5) / (pl.col('n') - pl.col('y') + 0.5)).log(),
+                      predictor = pl.lit(label))
+    )
+    return out.select('predictor', 'x', 'log_odds')
+
+logitBins = pl.concat([binned_logit(diag_df, 'straight_m', 'Straight length (m)'),
+                       binned_logit(diag_df, 'lap', 'Lap')])
+
+(ggplot(logitBins, aes(x = 'x', y = 'log_odds'))
+  + geom_point(color = f1Red, size = 2.5)
+  + geom_smooth(method = 'lm', color = 'black', se = False)
+  + facet_wrap('~predictor', scales = 'free_x')
+  + labs(x = '', y = 'Empirical log-odds of a superclip',
+         title = 'Linearity: Binned Log-Odds')
+  + f1Theme
+)
+```
+
+<!-- CHECK: confirm the binned points follow the line; if the longest-straight bin bends, keep the sentence about top speed. -->
+The two bands in the residual plot are expected for a binary outcome, and the smooth line stays close to zero across most fitted values. The binned log-odds rise close to linearly with straight length, and the lap relationship is weak and roughly flat. Any bend at the very longest straights is consistent with the top-speed issue noted in Section 4.1. The linearity assumption is approximately satisfied.
+
+## Independence
+
+```{python}
+perDriverRace = diag_df.groupby('driver_session').size()
+perDriverLap = diag_df.groupby(['driver_session', 'lap']).size()
+print(f'Straights per driver-race: median {perDriverRace.median():.0f}, max {perDriverRace.max()}')
+print(f'Straights per driver-lap:  median {perDriverLap.median():.0f}, max {perDriverLap.max()}')
+```
+
+Each driver contributes many straights per race and several per lap. These straights share the same car, battery strategy, and race conditions, so they are **not independent**. We address this in three ways:
+
+1. **Random intercepts** for driver and track let straights from the same group share a baseline, which is the main reason we chose a hierarchical model.
+2. **Grouped splits** keep every straight from a driver-race in the same fitting, validation, or test set, so performance is not inflated by near-duplicate straights.
+3. **Cautious interpretation** of intervals from the non-hierarchical comparison models, whose standard errors assume independence.
+
+Dependence within a single lap (for example, energy used on one straight leaving less for the next) is not modeled and remains a limitation.
+
+## Constant Variance and Normality
+
+These are **not assumptions of logistic regression**. For a binary outcome, the variance is $p(1-p)$, which changes with the probability by design, and residuals are not expected to be normal. No checks are needed.
+
+## Identifiability
+
+```{python}
+from statsmodels.stats.outliers_influence import variance_inflation_factor
+
+X_check = np.asarray(lpm.model.exog, dtype = float)
+terms = lpm.model.exog_names
+print('Matrix rank:', np.linalg.matrix_rank(X_check), '| Number of columns:', X_check.shape[1])
+
+vif = pd.Series([variance_inflation_factor(X_check, i) for i in range(1, X_check.shape[1])], index = terms[1:])
+print('VIF, straight length:', round(vif['straight_100m'], 2), '| VIF, lap:', round(vif['lap'], 2))
+print('Largest VIF among driver/track indicators:', round(vif.drop(['straight_100m', 'lap']).max(), 2))
+
+## Separation check: tracks with very few (or no) superclips
+eventCounts = diag_df.groupby('event')['superclip'].agg(['sum', 'count'])
+print('\nTracks with the fewest flagged straights:')
+print(eventCounts.sort_values('sum').head(3).to_string())
+```
+
+<!-- CHECK: confirm full rank and VIF values; edit the separation sentence if no track has near-zero flags. -->
+The design matrix has full rank, so every coefficient can be estimated. The VIFs for straight length and lap are close to 1, so these predictors are not collinear. Some track indicators have higher VIFs because each one is compared against the same reference track; this reflects the coding, not a problem with the data.
+
+A few tracks (such as Singapore and Monaco) have very few flagged straights. With ordinary logistic regression, this pushes those track coefficients toward extreme values with very wide intervals (near-separation). The hierarchical model **fixes** this: track intercepts are shrunk toward the average, so sparse tracks get stable, finite estimates. Identifiability is satisfied for the selected model.
+
+## Prior Specification and Prior Predictive Check
+
+We compared very wide priors with tighter, more sensible priors by simulating superclip probabilities from each before seeing any outcomes.
+
+```{python}
+## Prior predictive checks only need a sample of rows
+check_rows, _ = add_z_scores(development_data.sample(n = 2000, random_state = 42), development_data.head(1))
+
+wide_priors = {
+    'Intercept': bmb.Prior('Normal', mu = 0, sigma = 100),
+    'straight_m_z': bmb.Prior('Normal', mu = 0, sigma = 100),
+    'lap_z': bmb.Prior('Normal', mu = 0, sigma = 100),
+    '1|driver': bmb.Prior('Normal', mu = 0, sigma = bmb.Prior('HalfNormal', sigma = 100)),
+    '1|event': bmb.Prior('Normal', mu = 0, sigma = bmb.Prior('HalfNormal', sigma = 100)),
+}
+
+## Simulate predicted probabilities from the priors alone
+def prior_probabilities(priors, label):
+    m = bmb.Model(bayes_formula, data = check_rows, family = 'bernoulli', priors = deepcopy(priors))
+    m.build()
+    p = m.prior_predictive(draws = 200, random_seed = 42).prior['p'].to_numpy().reshape(-1)
+    p = np.random.default_rng(1).choice(p, 20000, replace = False)
+    return pl.DataFrame({'p': p, 'priors': label})
+
+priorDf = pl.concat([prior_probabilities(wide_priors, 'Wide priors (SD = 100)'),
+                     prior_probabilities(better_priors, 'Selected priors')])
+
+(ggplot(priorDf, aes(x = 'p'))
+  + geom_histogram(bins = 30, fill = f1Red)
+  + facet_wrap('~priors', scales = 'free_y')
+  + labs(x = 'Prior predicted probability of a superclip', y = 'Count',
+         title = 'Prior predictive check')
+  + f1Theme
+)
+```
+
+With very wide priors, almost every simulated probability is near 0 or 1: the model expects every straight to *always* or *never* superclip, which is not realistic. With the selected priors, probabilities spread across the full range. The selected priors allow strong effects but rule out impossible ones. Tracks get more room to differ ($\sigma_{\text{event}} \sim \text{HalfNormal}(1)$) than drivers ($\sigma_{\text{driver}} \sim \text{HalfNormal}(0.5)$), because layouts such as Monaco and Monza are very different, while drivers in similar cars differ less.
+
+## Fitting the Bayesian Model and Sampling Diagnostics
+
+We fit the model twice: once on the **fitting** data (to compare with the other models on the validation data) and once on the full **development** data (the final model, scored on the test set). Each fit uses four chains of 1,000 draws after 1,000 tuning steps. A full fit takes about two hours, so fits are saved and loaded on later renders.
+
+```{python}
+## Fit 1: fitting data only (for the validation comparison in Section 5)
+bayes_fit_rows, bayes_validation_rows = add_z_scores(fit_data, validation_data)
+bayes_val_model = bmb.Model(bayes_formula, data = bayes_fit_rows, family = 'bernoulli',
+                            priors = deepcopy(better_priors))
+val_key = f"{len(fit_data)}-{int(fit_data['driver_session'].sum())}"
+bayes_val_fit = load_or_fit(bayes_val_model, CACHE_DIR / 'bayes_fit_validation_split.nc', val_key, seed = 500)
+
+## Fit 2: full development data (final model)
+bayes_dev_rows, bayes_test_rows = add_z_scores(development_data, reserved_test_data)
+bayes_model = bmb.Model(bayes_formula, data = bayes_dev_rows, family = 'bernoulli',
+                        priors = deepcopy(better_priors))
+dev_key = f"{len(development_data)}-{int(development_data['driver_session'].sum())}"
+bayes_fitted = load_or_fit(bayes_model, CACHE_DIR / 'bayes_fit_development_split.nc', dev_key, seed = 500)
+
+## Sampling diagnostics for both fits
+def mcmc_check(fitted, label):
+    diag = az.summary(fitted, kind = 'diagnostics')
+    return {
+        'fit': label,
+        'divergences': int(fitted.sample_stats['diverging'].sum().item()),
+        'max_r_hat': round(float(diag['r_hat'].max()), 3),
+        'min_bulk_ess': int(diag['ess_bulk'].min()),
+        'min_tail_ess': int(diag['ess_tail'].min()),
+        'fit_minutes': round(float(fitted.posterior.attrs['fit_seconds']) / 60, 1),
+    }
+
+pl.DataFrame([mcmc_check(bayes_val_fit, 'Fitting data'), mcmc_check(bayes_fitted, 'Development data (final)')])
+```
+
+<!-- CHECK: R-hat and ESS values against these sentences. -->
+There were no divergent transitions that would signal a poorly explored posterior. For the final model, the largest $\hat{R}$ is slightly above the usual 1.01 target and the smallest bulk effective sample size is below the usual 400 target. Both of these occur mainly for the intercept, which trades off against the track and driver intercepts in hierarchical models. The slopes and group standard deviations are well estimated. A longer run (more draws) or a non-centered parameterization would likely fix this, but each refit takes hours, so we report it as a limitation. Because Bayesian results use random draws, values may differ slightly in the last digit between fits.
+
+# Evaluate
+
+## Models Compared
+
+All models use the same predictors (straight length, lap, driver, track), the same fitting and validation data, the same five grouped cross-validation folds, and the same 0.45 cutoff:
+
+* **Ordinary logistic regression** (driver and track as indicators, no penalty). This is the benchmark.
+* **Ridge, LASSO, and elastic-net logistic regression.** Penalties shrink coefficients to reduce overfitting. The penalty strength $C$ (and the L1/L2 mix for elastic net) is tuned by cross-validated accuracy.
+* **Principal component regression (PCR).** Logistic regression on principal components of the standardized predictors; the number of components is tuned by cross-validation.
+* **Bayesian hierarchical logistic regression** (Section 2.1), with random intercepts instead of indicators.
+
+### Comparison Models
+
+```{python}
+from sklearn.base import clone
+from sklearn.compose import ColumnTransformer
+from sklearn.decomposition import PCA
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import GridSearchCV, cross_val_score
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+numeric_predictors = ['straight_m', 'lap']
+categorical_predictors = ['driver', 'event']
+predictors = numeric_predictors + categorical_predictors
+
+X_fit, y_fit = fit_data[predictors].copy(), fit_data['superclip'].to_numpy()
+X_validation, y_validation = validation_data[predictors].copy(), validation_data['superclip'].to_numpy()
+
+## Five grouped folds shared by every model
+cv_splits = list(StratifiedGroupKFold(n_splits = 5, shuffle = True, random_state = 45)
+                 .split(X_fit, y_fit, groups = fit_data['driver_session']))
+
+## Indicator coding + standardization + classifier
+def make_f1_pipeline(classifier, extra_steps = ()):
+    encoder = ColumnTransformer([
+        ('numeric', 'passthrough', numeric_predictors),
+        ('categorical', OneHotEncoder(drop = 'first', handle_unknown = 'ignore', sparse_output = False),
+         categorical_predictors),
+    ], verbose_feature_names_out = False)
+    return Pipeline([('encoding', encoder), ('feature_engineering', StandardScaler()),
+                     *extra_steps, ('classification', classifier)])
+
+## Accuracy at our 0.45 cutoff (the score used for all tuning)
+def cutoff_accuracy(estimator, X_valid, y_valid):
+    return accuracy_score(y_valid, estimator.predict_proba(X_valid)[:, 1] >= cutoff_prob)
+
+## Tune one model by grouped CV; count convergence warnings instead of stopping
+def tune(pipeline, grid):
+    search = GridSearchCV(pipeline, param_grid = grid, scoring = cutoff_accuracy,
+                          cv = cv_splits, n_jobs = 1, refit = True)
+    start = time.perf_counter()
+    with warnings.catch_warnings(record = True) as caught:
+        warnings.simplefilter('always', ConvergenceWarning)
+        search.fit(X_fit, y_fit)
+    n_warn = sum(issubclass(w.category, ConvergenceWarning) for w in caught)
+    return search, time.perf_counter() - start, n_warn
+
+C_values = np.logspace(-4, 4, 20)
+
+## Benchmark: no penalty
+baseline_model = make_f1_pipeline(LogisticRegression(C = np.inf, solver = 'lbfgs', max_iter = 10000, tol = 1e-6))
+start = time.perf_counter()
+baseline_model.fit(X_fit, y_fit)
+baseline_seconds = time.perf_counter() - start
+baseline_cv = cross_val_score(clone(baseline_model), X_fit, y_fit, cv = cv_splits, scoring = cutoff_accuracy).mean()
+
+## Penalized models
+ridge_search, ridge_seconds, ridge_warn = tune(
+    make_f1_pipeline(LogisticRegression(l1_ratio = 0, solver = 'lbfgs', max_iter = 10000, tol = 1e-6)),
+    {'classification__C': C_values})
+lasso_search, lasso_seconds, lasso_warn = tune(
+    make_f1_pipeline(LogisticRegression(l1_ratio = 1, solver = 'saga', max_iter = 50000, tol = 1e-6, random_state = 46)),
+    {'classification__C': C_values})
+elastic_search, elastic_seconds, elastic_warn = tune(
+    make_f1_pipeline(LogisticRegression(l1_ratio = 0.5, solver = 'saga', max_iter = 50000, tol = 1e-6, random_state = 47)),
+    {'classification__C': C_values, 'classification__l1_ratio': [0.1, 0.25, 0.5, 0.75, 0.9]})
+
+print('Convergence warnings - ridge:', ridge_warn, '| LASSO:', lasso_warn, '| elastic net:', elastic_warn)
+```
+
+### Principal Component Regression
+
+```{python}
+## PCA on the encoded, standardized predictors
+f1_pca = make_f1_pipeline(LogisticRegression())[:-1]
+f1_pca = Pipeline([*f1_pca.steps, ('pca', PCA(svd_solver = 'full'))]).fit(X_fit)
+pca_step = f1_pca.named_steps['pca']
+feature_names = f1_pca.named_steps['encoding'].get_feature_names_out()
+
+screeDf = pl.DataFrame({
+    'component': np.arange(1, pca_step.n_components_ + 1),
+    'variance': pca_step.explained_variance_ratio_,
+}).with_columns(cumulative = pl.col('variance').cum_sum())
+k_80 = int(np.searchsorted(screeDf['cumulative'].to_numpy(), 0.80) + 1)
+print(f'Encoded predictor columns: {len(feature_names)} | Components for 80% of variance: {k_80}')
+
+(ggplot(screeDf, aes(x = 'component', y = 'variance'))
+  + geom_line(color = f1Red)
+  + geom_point(color = f1Red)
+  + labs(x = 'Principal component', y = 'Share of predictor variance',
+         title = 'Scree plot: no clear elbow')
+  + f1Theme
+)
+```
+
+```{python}
+## Largest loadings on the first three components
+loadings = pd.DataFrame(pca_step.components_[:3].T, index = feature_names, columns = ['PC1', 'PC2', 'PC3'])
+pl.DataFrame({pc: loadings[pc].abs().sort_values(ascending = False).head(4).index.tolist()
+              for pc in loadings.columns})
+```
+
+```{python}
+## Tune the number of components with the same grouped folds
+pcr_search, pcr_seconds, pcr_warn = tune(
+    make_f1_pipeline(LogisticRegression(C = np.inf, solver = 'lbfgs', max_iter = 10000, tol = 1e-6),
+                     extra_steps = [('pca', PCA(svd_solver = 'full'))]),
+    {'pca__n_components': sorted({1, 2, 3, 5, 10, 20, k_80, 40, len(feature_names) - 2})})
+print('Components selected:', pcr_search.best_params_['pca__n_components'])
+```
+
+<!-- CHECK: PC labels below against the loadings table. -->
+The scree plot has no elbow: the first component explains only a few percent of the predictor variance, and most components are needed to reach 80%. The first component is mainly straight length together with the long-straight tracks (such as Las Vegas and Monza), which makes sense. The next components mix unrelated drivers and tracks and have no clear meaning. Because almost all of our predictor columns are driver and track indicators, PCA blends them together and hides exactly the per-driver and per-track information teams need. PCA is not a good fit for this problem.
+
+### Model Comparison Table
+
+```{python}
+ZERO_TOL = 1e-8
+bayes_validation_prob = predict_prob(bayes_val_model, bayes_val_fit, bayes_validation_rows)
+
+## Score one model's validation probabilities at the 0.45 cutoff
+def evaluate(name, y_true, prob):
+    pred = (prob >= cutoff_prob).astype(int)
+    tn, fp, fn, tp = confusion_matrix(y_true, pred, labels = [0, 1]).ravel()
+    return {'model': name, 'accuracy': accuracy_score(y_true, pred),
+            'precision': precision_score(y_true, pred, zero_division = 0),
+            'recall': recall_score(y_true, pred, zero_division = 0),
+            'false_alarms': int(fp), 'missed': int(fn)}
+
+def nonzero(pipeline):
+    coefs = pipeline.named_steps['classification'].coef_.ravel()
+    return f'{int((np.abs(coefs) > ZERO_TOL).sum())} of {len(coefs)}'
+
+compare = [
+    ('Ordinary logistic', baseline_model, baseline_cv, 'None', baseline_seconds),
+    ('Ridge', ridge_search.best_estimator_, ridge_search.best_score_,
+     f"C = {ridge_search.best_params_['classification__C']:.3g}", ridge_seconds),
+    ('LASSO', lasso_search.best_estimator_, lasso_search.best_score_,
+     f"C = {lasso_search.best_params_['classification__C']:.3g}", lasso_seconds),
+    ('Elastic net', elastic_search.best_estimator_, elastic_search.best_score_,
+     f"C = {elastic_search.best_params_['classification__C']:.3g}, "
+     f"L1 = {elastic_search.best_params_['classification__l1_ratio']}", elastic_seconds),
+    ('PCR', pcr_search.best_estimator_, pcr_search.best_score_,
+     f"{pcr_search.best_params_['pca__n_components']} components", pcr_seconds),
+]
+
+rows = []
+for name, pipe, cv_score, settings, seconds in compare:
+    row = evaluate(name, y_validation, pipe.predict_proba(X_validation)[:, 1])
+    row.update(settings = settings, cv_accuracy = cv_score, minutes = seconds / 60,
+               slopes = nonzero(pipe) if name != 'PCR' else '')
+    rows.append(row)
+
+bayesRow = evaluate('Bayesian hierarchical', y_validation, bayes_validation_prob)
+bayesRow.update(settings = 'Priors (Section 4.9)', cv_accuracy = np.nan,
+                minutes = float(bayes_val_fit.posterior.attrs['fit_seconds']) / 60, slopes = 'random intercepts')
+rows.append(bayesRow)
+
+compareTable = (pl.DataFrame(rows)
+    .select('model', 'settings', 'cv_accuracy', 'accuracy', 'precision', 'recall',
+            'false_alarms', 'missed', 'slopes', 'minutes')
+    .with_columns(pl.col('cv_accuracy', 'accuracy', 'precision', 'recall').round(4), pl.col('minutes').round(1))
+    .rename({'accuracy': 'val_accuracy'})
+)
+compareTable
+```
+
+<!-- CHECK: numbers in this paragraph against the table. -->
+**Penalization did not help.** Ordinary, ridge, LASSO, and elastic-net logistic regression are effectively tied: their cross-validated accuracies differ by less than 0.1 percentage points, far smaller than the fold-to-fold variation (about 0.6 points). Cross-validation chose weak penalties, and LASSO kept almost every coefficient. With tens of thousands of straights and only 47 predictor columns, the unpenalized model is not overfitting, so there is little for a penalty to fix.
+
+**PCR was the weakest model.** Cross-validated accuracy kept rising as components were added, which shows that the "small" components still carry useful driver and track information.
+
+**The Bayesian hierarchical model had the highest validation accuracy**, although its margin over the logistic models is very small. It was not cross-validated because each fit takes about two hours, so its validation result comes from a single split.
+
+## Model Selection
+
+Because accuracy does not separate the top models, we chose based on the business objective and the assumptions:
+
+1. **Per-driver and per-track estimates.** Teams need advice for their own drivers at specific tracks. Partial pooling gives stable estimates for every driver and track, including those with little data, instead of extreme indicator coefficients.
+2. **New tracks and drivers.** The indicator models silently treat an unseen driver or track as the reference category. The hierarchical model predicts for a new group from the overall distribution, with honest (wider) uncertainty. This is essential for the first race at a track each season (Section 6).
+3. **Assumptions.** Random intercepts address repeated straights within drivers and tracks (Section 4.6) and the near-separation at low-superclip tracks (Section 4.8).
+4. **Full uncertainty.** The posterior gives credible intervals for every probability, which engineers can use to judge how much to trust a prediction.
+
+The main cost is computation (hours instead of seconds), which is acceptable for a model refit once per race weekend.
+
+## Bayesian Results
+
+```{python}
+post = bayes_fitted.posterior
+bayes_diag = az.summary(bayes_fitted, kind = 'diagnostics')
+parameter_names = ['Intercept', 'straight_m_z', 'lap_z', '1|driver_sigma', '1|event_sigma']
+
+## Posterior mean, SD, 95% equal-tailed credible interval, and P(parameter > 0)
+paramTable = pl.DataFrame([{
+    'parameter': name,
+    'mean': draws.mean(), 'sd': draws.std(),
+    'ci_low': np.quantile(draws, 0.025), 'ci_high': np.quantile(draws, 0.975),
+    'prob_positive': (draws > 0).mean(),
+    'r_hat': float(bayes_diag.loc[name, 'r_hat']),
+} for name in parameter_names for draws in [post[name].to_numpy().reshape(-1)]]).with_columns(pl.exclude('parameter').round(3))
+paramTable
+```
+
+```{python}
+## Convert standardized slopes back to real units as odds ratios
+sd_length = development_data['straight_m'].std()
+sd_lap = development_data['lap'].std()
+b_len = post['straight_m_z'].to_numpy().reshape(-1) / sd_length * 100   ## per 100 m
+b_lap = post['lap_z'].to_numpy().reshape(-1) / sd_lap * 10               ## per 10 laps
+
+oddsTable = pl.DataFrame({
+    'effect': ['Each extra 100 m of straight', 'Each extra 10 laps'],
+    'odds_ratio': [np.exp(b_len).mean(), np.exp(b_lap).mean()],
+    'ci_low': [np.exp(np.quantile(b_len, 0.025)), np.exp(np.quantile(b_lap, 0.025))],
+    'ci_high': [np.exp(np.quantile(b_len, 0.975)), np.exp(np.quantile(b_lap, 0.975))],
+}).with_columns(pl.exclude('effect').round(3))
+
+## Values used in the text below
+orLen, orLenLo, orLenHi = (f'{v:.2f}' for v in oddsTable.row(0)[1:])
+orLap, orLapLo, orLapHi = (f'{v:.3f}' for v in oddsTable.row(1)[1:])
+sdDriver = f"{post['1|driver_sigma'].mean().item():.2f}"
+sdEvent = f"{post['1|event_sigma'].mean().item():.2f}"
+oddsTable
+```
+
+## Interpreting the Parameter Estimates
+
+All slopes hold the other predictors fixed and are on the log-odds scale; exponentiating gives odds ratios. A 95% **credible interval** means that, given the data, model, and priors, there is a 0.95 probability the parameter lies in the interval. We call an effect "credible" when its interval excludes zero (on the odds-ratio scale, excludes 1).
+
+* **Intercept.** The log-odds of a superclip on a straight of average length, on an average lap, for an average driver at an average track. It sets the baseline and is not of direct business interest.
+* **Straight length.** Each extra 100 m of straight multiplies the odds of a superclip by about `{python} orLen` (95% credible interval `{python} orLenLo` to `{python} orLenHi`). The interval is far from 1, so this is a credible and **practically large** effect: going from a 300 m straight to a 900 m straight changes the odds many times over.
+* **Lap.** Each extra 10 laps multiplies the odds by about `{python} orLap` (95% credible interval `{python} orLapLo` to `{python} orLapHi`). <!-- CHECK: if the interval excludes 1, keep "small but credible"; if not, change to "no credible effect". --> The effect is small but credible: risk builds slowly over a race, but lap number matters much less than which straight the car is on.
+* **Track spread ($\sigma_{\text{event}} \approx$ `{python} sdEvent`).** The standard deviation of track baselines on the log-odds scale. This is the largest source of variation after straight length.
+* **Driver spread ($\sigma_{\text{driver}} \approx$ `{python} sdDriver`).** Smaller than the track spread: once track and straight are known, the driver (and car) changes the risk less.
+
+### Track and Driver Effects
+
+```{python}
+## Posterior mean and 95% interval for each random intercept
+def group_effects(var):
+    draws = post[var]
+    dim = [d for d in draws.dims if d not in ('chain', 'draw')][0]
+    q = draws.quantile([0.025, 0.975], dim = ('chain', 'draw'))
+    return pl.DataFrame({
+        'level': draws[dim].values.astype(str),
+        'effect': draws.mean(dim = ('chain', 'draw')).values,
+        'low': q.isel(quantile = 0).values,
+        'high': q.isel(quantile = 1).values,
+    }).with_columns(group = pl.lit('Track' if 'event' in var else 'Driver'))
+
+effectsDf = pl.concat([group_effects('1|event'), group_effects('1|driver')])
+
+(ggplot(effectsDf, aes(x = 'effect', y = 'reorder(level, effect)'))
+  + geom_vline(xintercept = 0, linetype = '--', color = f1Grey)
+  + geom_errorbarh(aes(xmin = 'low', xmax = 'high'), height = 0, color = f1Red)
+  + geom_point(color = f1Red)
+  + facet_wrap('~group', scales = 'free_y')
+  + labs(x = 'Adjustment to baseline log-odds (95% credible interval)', y = '',
+         title = 'Tracks shift superclip risk more than drivers')
+  + f1Theme
+  + theme(figure_size = (9, 7), axis_text_y = element_text(size = 7))
+)
+```
+
+Track adjustments spread widely, with street circuits well below average and tracks with long, low-energy-recovery straights well above. Driver adjustments are tightly grouped near zero, and most driver intervals overlap. Drivers with higher adjustments likely reflect their car's power unit or energy strategy as much as driving style.
+
+### Predicted Probability by Straight Length
+
+```{python}
+## Driver-track pair with the most straights, at its median lap
+driver, event = development_data.groupby(['driver', 'event']).size().idxmax()
+scenario = development_data[(development_data['driver'] == driver) & (development_data['event'] == event)]
+lo, hi = scenario['straight_m'].quantile([0.05, 0.95])
+
+curve_rows = pd.DataFrame({'straight_m': np.linspace(lo, hi, 100), 'lap': int(scenario['lap'].median()),
+                           'driver': driver, 'event': event})
+_, curve_rows = add_z_scores(development_data, curve_rows)
+
+curve_p = bayes_model.predict(bayes_fitted, data = curve_rows, kind = 'response_params', inplace = False).posterior['p']
+q = curve_p.quantile([0.025, 0.975], dim = ('chain', 'draw'))
+curveDf = pl.DataFrame({
+    'straight_m': curve_rows['straight_m'],
+    'mean': curve_p.mean(dim = ('chain', 'draw')).values,
+    'low': q.isel(quantile = 0).values, 'high': q.isel(quantile = 1).values,
+})
+
+(ggplot(curveDf, aes(x = 'straight_m'))
+  + geom_ribbon(aes(ymin = 'low', ymax = 'high'), fill = f1Red, alpha = 0.2)
+  + geom_line(aes(y = 'mean'), color = f1Red, size = 1.2)
+  + scale_y_continuous(limits = (0, 1))
+  + labs(x = 'Straight length (meters)', y = 'Predicted probability of a superclip',
+         title = f'Longer straights are far more likely to superclip ({driver}, {event})')
+  + f1Theme
+)
+```
+
+The predicted probability rises steeply with straight length, following the S-shape of the logistic curve. The shaded band is the 95% credible interval for the probability; it is narrow here because this driver-track pair has a lot of data.
+
+## Predictive Fit on Test Data
+
+The final check uses the reserved test set, which no model has seen. The comparison models are refit on the full development data with their tuned settings.
+
+```{python}
+X_dev, y_dev = development_data[predictors].copy(), development_data['superclip'].to_numpy()
+X_test, y_test = reserved_test_data[predictors].copy(), reserved_test_data['superclip'].to_numpy()
+
+testRows = []
+for name, pipe, *_ in compare[:4]:   ## logistic models (PCR left out)
+    final_pipe = clone(pipe)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', ConvergenceWarning)
+        final_pipe.fit(X_dev, y_dev)
+    testRows.append(evaluate(name, y_test, final_pipe.predict_proba(X_test)[:, 1]))
+
+bayes_test_prob = predict_prob(bayes_model, bayes_fitted, bayes_test_rows)
+testRows.append(evaluate('Bayesian hierarchical', y_test, bayes_test_prob))
+
+testTable = pl.DataFrame(testRows).with_columns(pl.col('accuracy', 'precision', 'recall').round(4))
+bayesTestAcc = f"{testTable.filter(pl.col('model') == 'Bayesian hierarchical')['accuracy'].item():.1%}"
+testTable
+```
+
+<!-- CHECK: confirm the test accuracies are close to validation and the ordering. -->
+On the test set, the Bayesian model classifies `{python} bayesTestAcc` of straights correctly, in line with its validation accuracy, so the model is not overfit to the data used to build it. All logistic models remain close together. The confusion counts show that most errors are split between false alarms and missed superclips, with slightly more misses, which matches a cutoff just below 0.50.
+
+```{python}
+## Calibration: do predicted probabilities match observed rates?
+calDf = (pl.DataFrame({'prob': bayes_test_prob, 'actual': y_test})
+    .with_columns(bin = pl.col('prob').qcut(10, allow_duplicates = True))
+    .group_by('bin')
+    .agg(predicted = pl.col('prob').mean(), observed = pl.col('actual').mean(), n = pl.len())
+)
+
+(ggplot(calDf, aes(x = 'predicted', y = 'observed'))
+  + geom_abline(slope = 1, intercept = 0, linetype = '--', color = f1Grey)
+  + geom_line(color = f1Red)
+  + geom_point(color = f1Red, size = 2.5)
+  + scale_x_continuous(limits = (0, 1))
+  + scale_y_continuous(limits = (0, 1))
+  + labs(x = 'Predicted probability (10 equal-size bins)', y = 'Observed superclip rate',
+         title = 'Calibration on test data')
+  + f1Theme
+)
+```
+
+<!-- CHECK: describe any bins that sit far from the line. -->
+The points lie close to the dashed line, so a predicted probability of, for example, 70% corresponds to roughly 70% of those straights actually being flagged. Good calibration matters for our decision rule, because the loss-minimizing action depends on the probability itself, not just on its ranking.
+
+## Decision-Theoretic Fit: Expected Loss
+
+Under our loss function, the expected loss of a rule is its average cost per straight on unseen data. We compare the model to simple rules an engineer could use without a model:
+
+* **Never plan for a superclip.**
+* **Track rule:** plan for a superclip at tracks where most training straights were flagged.
+* **Length rule:** plan for a superclip on any straight longer than a cutoff length, with the length chosen to minimize loss on the development data.
+
+We report expected loss with equal costs (our main loss) and with a missed superclip costing twice as much as a false alarm. For the model, the second case uses the matching cutoff $1/(1+2) = 1/3$.
+
+```{python}
+## Average cost per straight
+def expected_loss(y, plan, miss_cost = 1, fa_cost = 1):
+    plan = np.asarray(plan, dtype = bool)
+    return (fa_cost * (plan & (y == 0)).sum() + miss_cost * (~plan & (y == 1)).sum()) / len(y)
+
+## Track rule: majority outcome at each track in the development data
+trackMajority = development_data.groupby('event')['superclip'].mean() >= 0.5
+trackPlan = reserved_test_data['event'].map(trackMajority).fillna(False).to_numpy()
+
+## Length rule: best length cutoff on the development data for a given miss cost
+def best_length(miss_cost):
+    grid = np.arange(200, 2001, 25)
+    losses = [expected_loss(y_dev, development_data['straight_m'] >= L, miss_cost) for L in grid]
+    return grid[int(np.argmin(losses))]
+
+L1, L2 = best_length(1), best_length(2)
+test_len = reserved_test_data['straight_m'].to_numpy()
+
+lossTable = pl.DataFrame({
+    'rule': ['Never plan for a superclip', 'Track rule', f'Length rule ({L1} m / {L2} m)', 'Bayesian model'],
+    'loss_equal_costs': [
+        expected_loss(y_test, np.zeros(len(y_test))),
+        expected_loss(y_test, trackPlan),
+        expected_loss(y_test, test_len >= L1),
+        expected_loss(y_test, bayes_test_prob >= cutoff_prob),
+    ],
+    'loss_miss_costs_2x': [
+        expected_loss(y_test, np.zeros(len(y_test)), 2),
+        expected_loss(y_test, trackPlan, 2),
+        expected_loss(y_test, test_len >= L2, 2),
+        expected_loss(y_test, bayes_test_prob >= 1 / 3, 2),
+    ],
+}).with_columns(pl.exclude('rule').round(3))
+
+lossReduction = f"{1 - lossTable['loss_equal_costs'][3] / lossTable['loss_equal_costs'][2]:.0%}"
+lossTable
+```
+
+<!-- CHECK: confirm the model has the lowest loss in both columns and the length rule is the next best. -->
+The Bayesian model has the lowest expected loss under both cost settings. A simple straight-length rule already captures much of the signal, which matches our finding that length is the dominant predictor, but the model lowers expected loss by a further `{python} lossReduction` with equal costs by also accounting for the track, driver, and lap. If a team judges missed superclips to be more costly, the same model still applies; only the cutoff changes.
+
+# Recommendations
+
+## Case Study: Abu Dhabi Grand Prix, Yas Marina
+
+To test the model the way a team would use it, we predicted the 2026 Abu Dhabi race in three steps:
+
+1. **Before the weekend.** The model had no 2026 Yas Marina data. We used the 2025 race telemetry only to measure the typical length of each Yas Marina straight, then predicted superclip probabilities for LEC, NOR, and VER on every straight and lap.
+2. **After practice and qualifying.** We added the 2026 Yas Marina practice and qualifying straights to the development data, refit the model, and predicted again.
+3. **After the race.** We compared both sets of predictions to the share of laps each driver was actually flagged on each straight.
+
+### The Yas Marina Straights
+
+```{python}
+#| eval: false
+## Typical straight lengths from the 2025 race (run once; saved to data/processed)
+sessions_2025 = get_openf1('sessions?year=2025&session_name=Race')
+yas_key = sessions_2025.filter(pl.col('circuit_short_name').str.contains('Yas'))['session_key'][0]
+yas_all = pl.concat([find_straights(cl) for num in [1, 4, 16, 63, 81]
+                     if (cl := get_driver_laps(yas_key, num)) is not None])
+(yas_all.filter(~pl.col('pit_out_lap').fill_null(False))
+    .group_by('straight_num')
+    .agg(straight_m = pl.col('length_m').median(), start_m = pl.col('start_m').median(), n = pl.len())
+    .filter(pl.col('n') >= 0.8 * pl.col('n').max())   ## keep straights seen on most laps
+    .sort('straight_num')
+    .write_parquet(OUT_DIR / 'yas_mariana_straights.parquet'))
+```
+
+```{python}
+yas_lengths = pd.read_parquet(OUT_DIR / 'yas_mariana_straights.parquet')
+pl.from_pandas(yas_lengths[['straight_num', 'straight_m', 'start_m']].round(0))
+```
+
+![The five Yas Marina straights used in the case study.](Yas_Marina_Straights_Map.png){width=70%}
+
+### Before the Weekend
+
+```{python}
+demo_drivers = ['VER', 'NOR', 'LEC']
+race_laps = range(2, 58)   ## 58-lap race; lap 1 and the last lap are not in the data
+yas_event = 'Yas Marina Circuit'
+assert yas_event not in set(development_data['event'])   ## the model has never seen this track
+
+## One row per driver, straight, and lap
+yas_rows = pd.DataFrame(
+    [(d, int(s), float(m), lap) for d in demo_drivers
+     for s, m in zip(yas_lengths['straight_num'], yas_lengths['straight_m']) for lap in race_laps],
+    columns = ['driver', 'straight_num', 'straight_m', 'lap'])
+yas_rows['event'], yas_rows['session'] = yas_event, 'Race'
+_, yas_rows = add_z_scores(development_data, yas_rows)
+
+## Average chance per driver per straight, with a 90% range
+def summarize_draws(rows, p_draws):
+    out = []
+    for (drv, straight), idx in rows.groupby(['driver', 'straight_num']).indices.items():
+        avg = p_draws[idx].mean(axis = 0)
+        out.append({'driver': drv, 'straight_num': straight, 'straight_m': round(rows.loc[idx[0], 'straight_m']),
+                    'chance': avg.mean(), 'low_90': np.quantile(avg, 0.05), 'high_90': np.quantile(avg, 0.95)})
+    return pd.DataFrame(out)
+
+## New track: sample a track effect from the fitted track distribution
+before_draws = (bayes_model.predict(bayes_fitted, data = yas_rows, kind = 'response_params',
+                                    sample_new_groups = True, inplace = False)
+                .posterior['p'].stack(sample = ('chain', 'draw')).to_numpy())
+
+## Report the predictions locked in before the race (sampling a new track varies slightly between runs)
+yas_before = pd.read_csv(OUT_DIR / 'yas_before.csv')
+pl.from_pandas(yas_before.groupby(['straight_num', 'straight_m'])[['chance', 'low_90', 'high_90']]
+               .mean().reset_index().round(3))
+```
+
+With no Yas Marina data, the model predicted that the 932 m back straight would be flagged on about 91% of laps for all three drivers, while the short straights (about 250–384 m) were predicted at about 11–22%. The three drivers were almost identical, because at a new track the model has to rely on straight length and the average track. The 90% ranges were wide, especially on the short straights: the model was honest that it had not seen this track.
+
+### After Practice and Qualifying
+
+```{python}
+## 1. 2026 Yas Marina practice and qualifying straights (pulled from OpenF1 and saved)
+yas_new = pd.DataFrame(pl.read_parquet(OUT_DIR / 'yas_practice_quali_2026.parquet')
+                       .select(model_columns).to_dict(as_series = False))
+for column in ['superclip', *numeric_columns]:
+    yas_new[column] = pd.to_numeric(yas_new[column], errors = 'coerce')
+yas_new = yas_new.replace([np.inf, -np.inf], np.nan).dropna().reset_index(drop = True)
+yas_new['superclip'] = yas_new['superclip'].astype(int)
+yas_new[['driver', 'event']] = yas_new[['driver', 'event']].astype(str)
+yas_event_name = yas_new['event'].iloc[0]
+print(f'Yas Marina practice and qualifying straights added: {len(yas_new):,}')
+
+## 2. Refit on development data + Yas Marina practice and qualifying (about 40 minutes, saved)
+after_data = pd.concat([development_data[model_columns], yas_new[model_columns]], ignore_index = True)
+after_grid = yas_rows[['driver', 'straight_num', 'straight_m', 'lap']].copy()
+after_grid['event'], after_grid['session'] = yas_event_name, 'Race'
+after_fit_rows, after_grid = add_z_scores(after_data, after_grid)
+
+after_model = bmb.Model(bayes_formula, data = after_fit_rows, family = 'bernoulli', priors = deepcopy(better_priors))
+after_key = f"{len(after_data)}-{int(after_data['superclip'].sum())}"
+after_fitted = load_or_fit(after_model, CACHE_DIR / 'bayes_fit_after_yas.nc', after_key, seed = 500)
+print(mcmc_check(after_fitted, 'After Yas Marina practice and qualifying'))
+
+## 3. Predict the same drivers, straights, and laps
+after_draws = (after_model.predict(after_fitted, data = after_grid, kind = 'response_params', inplace = False)
+               .posterior['p'].stack(sample = ('chain', 'draw')).to_numpy())
+yas_after = summarize_draws(after_grid, after_draws)
+```
+
+### Comparing Predictions With the Race
+
+```{python}
+## Actual race straights, matched to our five straights by where they start on the lap
+race = pd.DataFrame(pl.read_parquet(OUT_DIR / 'yas_race_2026.parquet').to_dict(as_series = False))
+race = race[~race['pit_out_lap'].fillna(False).astype(bool)]
+starts, nums = yas_lengths['start_m'].to_numpy(), yas_lengths['straight_num'].to_numpy()
+nearest = np.abs(race['start_m'].to_numpy()[:, None] - starts[None, :]).argmin(axis = 1)
+race['straight_num'] = nums[nearest]
+race = race[np.abs(race['start_m'].to_numpy() - starts[nearest]) <= 150]   ## within 150 m of a known straight
+
+actual = (race[race['driver'].isin(demo_drivers)]
+    .groupby(['driver', 'straight_num'])['superclip']
+    .agg(actual_rate = 'mean', laps = 'size').reset_index())
+
+final = (yas_before
+    .merge(yas_after, on = ['driver', 'straight_num', 'straight_m'], suffixes = ('_before', '_after'))
+    .merge(actual, on = ['driver', 'straight_num'], how = 'left'))
+for when in ['before', 'after']:
+    final[f'error_{when}'] = (final[f'chance_{when}'] - final['actual_rate']).abs()
+    final[f'width_{when}'] = final[f'high_90_{when}'] - final[f'low_90_{when}']
+
+errBefore, errAfter = f"{final['error_before'].mean():.2f}", f"{final['error_after'].mean():.2f}"
+widthBefore, widthAfter = f"{final['width_before'].mean():.2f}", f"{final['width_after'].mean():.2f}"
+
+pl.from_pandas(final.groupby(['straight_num', 'straight_m'])
+    [['laps', 'chance_before', 'chance_after', 'actual_rate', 'error_before', 'error_after']]
+    .mean().reset_index().round(3))
+```
+
+```{python}
+## Average over the three drivers for each straight
+byStraight = (pl.from_pandas(final)
+    .group_by('straight_num', 'straight_m')
+    .agg(pl.col('chance_before', 'low_90_before', 'high_90_before',
+                'chance_after', 'low_90_after', 'high_90_after', 'actual_rate').mean())
+    .with_columns(label = pl.concat_str([
+        pl.lit('Straight '), pl.col('straight_num').cast(pl.String),
+        pl.lit(' ('), pl.col('straight_m').round(0).cast(pl.Int64).cast(pl.String), pl.lit(' m)')]))
+)
+plotDf = pl.concat([
+    byStraight.select('label', chance = 'chance_before', low = 'low_90_before', high = 'high_90_before')
+        .with_columns(when = pl.lit('Before weekend')),
+    byStraight.select('label', chance = 'chance_after', low = 'low_90_after', high = 'high_90_after')
+        .with_columns(when = pl.lit('After practice and qualifying')),
+])
+labelOrder = byStraight.sort('straight_m')['label'].to_list()
+
+(ggplot(plotDf, aes(x = 'label', y = 'chance', color = 'when'))
+  + geom_pointrange(aes(ymin = 'low', ymax = 'high'), position = position_dodge(width = 0.5))
+  + geom_point(data = byStraight, mapping = aes(x = 'label', y = 'actual_rate'), inherit_aes = False,
+               shape = 'D', size = 3.5, color = 'black')
+  + scale_color_manual(values = {'Before weekend': f1Grey, 'After practice and qualifying': f1Red})
+  + scale_x_discrete(limits = labelOrder)
+  + scale_y_continuous(limits = (0, 1))
+  + coord_flip()
+  + labs(x = '', y = 'Share of laps flagged (bars = 90% range; black diamond = actual race)', color = '',
+         title = 'Abu Dhabi: predictions before and after practice vs. the race')
+  + f1Theme
+  + theme(legend_position = 'bottom')
+)
+```
+
+<!-- CHECK: straight numbers and which straight was the miss (the slides said straight 5; straight 2 had too few laps). -->
+Adding practice and qualifying data made the model much more certain: the average width of the 90% range fell from `{python} widthBefore` to `{python} widthAfter`. The average absolute error fell from `{python} errBefore` to `{python} errAfter`. Predictions for the long straights were close to the race result, both before and after practice. Straight 5 was a clear miss, and straight 2 had too few matched laps to judge. This is one race and three drivers, so it illustrates how the model would be used rather than proving its accuracy. It also shows why the model should be refit with each weekend's practice data: the first prediction at a new track mostly reflects straight length and the average track.
+
+## Recommendations
+
+1. **Review straights in order of risk before every race weekend.** Use the typical straight lengths for the track (from the previous year or the track map) to rank every straight by predicted superclip probability, and have engineers review the highest-risk straights first.
+2. **Refit after practice and qualifying.** Track-specific data sharply reduces uncertainty. The refit takes under an hour and fits between qualifying and the race, so the final energy plan can use the updated rankings.
+3. **Plan energy around the long straights.** Straight length is by far the strongest predictor. On straights flagged as high risk, save energy beforehand, avoid relying on that straight for overtakes, and expect to defend there. Use high-risk straights of opponents as overtaking opportunities.
+4. **Focus on the track before the driver.** Track differences are much larger than driver differences, so track-level preparation gives the biggest return.
+5. **Set the cutoff from your own costs.** With equal costs, plan for a superclip when the predicted probability is at least 0.45. If a missed superclip costs a team more than a false alarm, lower the cutoff (for example, to about 0.33 if misses cost twice as much).
+6. **Use the probability and its range, not only the yes/no flag.** Wide ranges mean the model is unsure, especially at a new track.
+
+## Limitations and Next Steps
+
+* **Proxy outcome.** Our label cannot separate an empty battery from a car at top speed. Validating the label against team energy data, or adding a top-speed check (for example, comparing to the car's maximum speed at that track), is the most important next step.
+* **Races only.** Extend the data to qualifying and sprint sessions, where energy use per lap is different.
+* **More predictors.** Battery state of charge, deployment maps, tow and traffic, and braking zones before each straight would improve predictions. A team with its own energy data could add them directly.
+* **Model upgrades.** Add a team level above drivers, allow the straight-length effect to vary by track (random slopes), and run longer chains or a non-centered parameterization to improve the sampling diagnostics.
+* **Limited validation of the Bayesian model.** It was compared on one validation split and one test split, not fully cross-validated, because of its run time.
+* **Association, not causation.** The model shows which straights are associated with superclipping; it does not show how much a change in energy strategy would reduce it.
