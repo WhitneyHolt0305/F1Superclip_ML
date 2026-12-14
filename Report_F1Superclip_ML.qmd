@@ -22,7 +22,6 @@ RENDER NOTES (not shown in the PDF)
 * The OpenF1 downloads are set to eval: false. The report reads the saved files in data/processed.
 * The three Bayesian fits are loaded from the saved .nc files in data/. If a file is missing,
   that model is refit (about 2 hours for the full fits, about 40 minutes for the Abu Dhabi refit).
-* Lines marked CHECK below are interpretations to confirm against the rendered output.
 -->
 
 # Executive Summary {.unnumbered}
@@ -35,8 +34,8 @@ This report builds a pre-race tool for race engineers. For a given track, the to
 
 * **Straight length is the strongest driver of superclipping.** Longer straights drain more energy, and the predicted probability rises steeply with length.
 * **Tracks differ more than drivers.** The spread in baseline risk between tracks is larger than the spread between drivers, so track layout matters more than who is driving.
-* **The model classifies about 81–82% of held-out straights correctly** (81.45% on validation data, 82.44% on the test set). Ordinary, ridge, LASSO, elastic-net, and PCA logistic regressions performed almost identically (ordinary logistic: 82.43% on the test set). We selected the Bayesian model because it gives stable per-driver and per-track estimates and can predict for tracks it has never seen.
-* **Abu Dhabi demonstration.** Before any 2026 Yas Marina data existed, the model predicted that the 932 m back straight would superclip on about 91% of laps. Adding practice and qualifying data raised that to 97%, narrowed the uncertainty ranges sharply, and reduced the average error from 0.23 to 0.19. The back straight was flagged on 99% of race laps. Predictions for the long straights were close to the race result; the short Straight 5 was a clear miss (27% predicted vs. 75% actual).
+* **The model classifies about 81–82% of held-out straights correctly** (81.45% on validation data, 82.44% on the test set). Ordinary, ridge, LASSO, and elastic-net logistic regressions performed almost identically (ordinary logistic: 82.43% on the test set); principal component regression was slightly worse. We selected the Bayesian model because it gives stable per-driver and per-track estimates and can predict for tracks it has never seen.
+* **Abu Dhabi demonstration.** Before any 2026 Yas Marina data existed, the model predicted that the 932 m back straight would superclip on about 91% of laps. Adding practice and qualifying data raised that to 97% and reduced the average error from 0.23 to 0.19, although the updated uncertainty ranges were too narrow. The back straight was flagged on 99% of race laps. Predictions for the long straights were close to the race result; the short Straight 5 was a clear miss (27% predicted vs. 75% actual).
 
 **Recommendation:** Before each race weekend, use the model to rank every straight on the track by superclip risk. Engineers should review the high-risk straights first, update the predictions after practice and qualifying, and build the race energy plan around them. Predictions are probabilities, not guarantees, and our superclip label is a telemetry-based proxy that can confuse an empty battery with a car at top speed.
 
@@ -201,7 +200,6 @@ pl.DataFrame({
 })
 ```
 
-<!-- CHECK: confirm both true values fall inside their intervals after rendering. -->
 Both slope estimates are close to their true values, and both 95% confidence intervals contain the true values. The intercept is not shown because it depends on which track and driver are used as the reference. This confirms that, if real straights follow our data story, the model can recover the effects we care about, and that our code works before we use real data.
 
 # Explore
@@ -468,7 +466,6 @@ lengthRate = (add_length_group(straights)
 )
 ```
 
-<!-- CHECK: confirm the rate rises across the length groups. -->
 The share of flagged straights rises steadily with straight length. This is the clearest pattern in the data and supports straight length as the main predictor.
 
 ### Tracks Differ
@@ -507,8 +504,7 @@ teamRate = (straights
 )
 ```
 
-<!-- CHECK: confirm the team spread is smaller than the track spread. -->
-Team differences are smaller than track differences but still visible. Different power units and energy strategies likely explain part of this. Because driver and team are almost perfectly linked within a season, the model uses a driver intercept, which captures both.
+Team differences are smaller than track differences but still visible; Aston Martin stands out with the highest rate (about 49%), while most teams fall between 34% and 42%. Different power units and energy strategies likely explain part of this. Because driver and team are almost perfectly linked within a season, the model uses a driver intercept, which captures both.
 
 ### Superclipping Over a Race
 
@@ -530,8 +526,7 @@ lapRate = (straights
 )
 ```
 
-<!-- CHECK: describe the shape you see (flat, slight rise, etc.). -->
-The superclip rate changes only slightly over a race. Lap number is kept as a predictor because energy use and tyre wear build up over a stint, but we expect its effect to be small.
+The superclip rate rises from about 34% early in the race to about 45% around lap 40, then falls over the final laps. The late drop is based on fewer straights (only the longest races reach these laps) and may also reflect drivers managing energy differently at the end of a race. Lap number is kept as a predictor because energy use and tyre wear build up over a stint, but its effect is modest, and the model's single linear lap term does not capture the late-race drop.
 
 ## Data Limitations
 
@@ -566,7 +561,6 @@ validityDf = pl.concat([simRate, lengthRate.select('length_group', 'rate').with_
 )
 ```
 
-<!-- CHECK: confirm both series rise with length; edit if the real curve is flatter or steeper. -->
 Both the simulated and real data show the superclip rate rising with straight length, so the data story describes the main pattern in real races. The exact rates differ because the simulated parameters were chosen, not estimated.
 
 The larger validity question is the outcome itself. Our label measures a *speed plateau at full throttle*, not an empty battery. We kept the definition because it is the closest measure available from public telemetry, and we treat it as a proxy throughout: the model predicts **flagged superclips**, and recommendations should be read with that in mind.
@@ -708,7 +702,6 @@ print('Drivers per race (min / median / max):',
 coverage.head(5)
 ```
 
-<!-- CHECK: confirm most races have 20-22 drivers. -->
 Most races include the full grid of drivers. Races with fewer straights are mostly street circuits with few long flat-out sections, which is a real feature of those tracks rather than missing data. Unequal counts across races mean the model learns more from tracks with many straights; partial pooling in the hierarchical model limits how much a small track can be over- or under-fit.
 
 The data covers every 2026 race that was held before Abu Dhabi, so it represents the current regulations well. It does **not** represent qualifying, sprint races, or future seasons, where energy use and car development may differ.
@@ -763,7 +756,6 @@ logitBins = pl.concat([binned_logit(diag_df, 'straight_m', 'Straight length (m)'
 )
 ```
 
-<!-- CHECK: confirm the binned points follow the line; if the longest-straight bin bends, keep the sentence about top speed. -->
 The two bands in the residual plot are expected for a binary outcome, and the smooth line stays close to zero across most fitted values. The binned log-odds rise close to linearly with straight length, and the lap relationship is weak and roughly flat. Any bend at the very longest straights is consistent with the top-speed issue noted in Section 4.1. The linearity assumption is approximately satisfied.
 
 ## Independence
@@ -806,7 +798,6 @@ print('\nTracks with the fewest flagged straights:')
 print(eventCounts.sort_values('sum').head(3).to_string())
 ```
 
-<!-- CHECK: confirm full rank and VIF values; edit the separation sentence if no track has near-zero flags. -->
 The design matrix has full rank, so every coefficient can be estimated. The VIFs for straight length and lap are close to 1, so these predictors are not collinear. Some track indicators have higher VIFs because each one is compared against the same reference track; this reflects the coding, not a problem with the data.
 
 A few tracks (such as Singapore and Monaco) have very few flagged straights. With ordinary logistic regression, this pushes those track coefficients toward extreme values with very wide intervals (near-separation). The hierarchical model **fixes** this: track intercepts are shrunk toward the average, so sparse tracks get stable, finite estimates. Identifiability is satisfied for the selected model.
@@ -883,7 +874,6 @@ def mcmc_check(fitted, label):
 pl.DataFrame([mcmc_check(bayes_val_fit, 'Fitting data'), mcmc_check(bayes_fitted, 'Development data (final)')])
 ```
 
-<!-- CHECK: R-hat and ESS values against these sentences. -->
 There were no divergent transitions that would signal a poorly explored posterior. For the final model, the largest $\hat{R}$ is slightly above the usual 1.01 target and the smallest bulk effective sample size is below the usual 400 target. Both of these occur mainly for the intercept, which trades off against the track and driver intercepts in hierarchical models. The slopes and group standard deviations are well estimated. A longer run (more draws) or a non-centered parameterization would likely fix this, but each refit takes hours, so we report it as a limitation. Because Bayesian results use random draws, values may differ slightly in the last digit between fits.
 
 # Evaluate
@@ -937,7 +927,7 @@ def cutoff_accuracy(estimator, X_valid, y_valid):
 ## Tune one model by grouped CV; count convergence warnings instead of stopping
 def tune(pipeline, grid):
     search = GridSearchCV(pipeline, param_grid = grid, scoring = cutoff_accuracy,
-                          cv = cv_splits, n_jobs = 1, refit = True)
+                          cv = cv_splits, n_jobs = -1, refit = True)
     start = time.perf_counter()
     with warnings.catch_warnings(record = True) as caught:
         warnings.simplefilter('always', ConvergenceWarning)
@@ -1009,7 +999,6 @@ pcr_search, pcr_seconds, pcr_warn = tune(
 print('Components selected:', pcr_search.best_params_['pca__n_components'])
 ```
 
-<!-- CHECK: PC labels below against the loadings table. -->
 The scree plot has no elbow: the first component explains only a few percent of the predictor variance, and most components are needed to reach 80%. The first component is mainly straight length together with the long-straight tracks (such as Las Vegas and Monza), which makes sense. The next components mix unrelated drivers and tracks and have no clear meaning. Because almost all of our predictor columns are driver and track indicators, PCA blends them together and hides exactly the per-driver and per-track information teams need. PCA is not a good fit for this problem.
 
 ### Model Comparison Table
@@ -1065,12 +1054,11 @@ compareTable = (pl.DataFrame(rows)
 compareTable
 ```
 
-<!-- CHECK: numbers in this paragraph against the table. -->
-**Penalization did not help.** Ordinary, ridge, LASSO, and elastic-net logistic regression are effectively tied: their cross-validated accuracies differ by less than 0.1 percentage points, far smaller than the fold-to-fold variation (about 0.6 points). Cross-validation chose weak penalties, and LASSO kept almost every coefficient. With tens of thousands of straights and only 47 predictor columns, the unpenalized model is not overfitting, so there is little for a penalty to fix.
+**Penalization did not help.** Ordinary, ridge, LASSO, and elastic-net logistic regression are effectively tied: their cross-validated accuracies differ by less than 0.1 percentage points, far smaller than the fold-to-fold variation (about 0.6 points). LASSO and elastic net kept all 47 coefficients, so no predictor was removed. With tens of thousands of straights and only 47 predictor columns, the unpenalized model is not overfitting, so there is little for a penalty to fix.
 
-**PCR was the weakest model.** Cross-validated accuracy kept rising as components were added, which shows that the "small" components still carry useful driver and track information.
+**PCR was the weakest model.** Cross-validation selected 45 of 47 components, almost no reduction, and accuracy kept rising as components were added. This shows that the "small" components still carry useful driver and track information.
 
-**The Bayesian hierarchical model had the highest validation accuracy**, although its margin over the logistic models is very small. It was not cross-validated because each fit takes about two hours, so its validation result comes from a single split.
+**The Bayesian hierarchical model had the highest validation accuracy**, although its margin over the logistic models is very small. It was not cross-validated because each fit takes up to about two hours, so its validation result comes from a single split.
 
 ## Model Selection
 
@@ -1129,7 +1117,7 @@ All slopes hold the other predictors fixed and are on the log-odds scale; expone
 
 * **Intercept.** The log-odds of a superclip on a straight of average length, on an average lap, for an average driver at an average track. It sets the baseline and is not of direct business interest.
 * **Straight length.** Each extra 100 m of straight multiplies the odds of a superclip by about `{python} orLen` (95% credible interval `{python} orLenLo` to `{python} orLenHi`). The interval is far from 1, so this is a credible and **practically large** effect: going from a 300 m straight to a 900 m straight changes the odds many times over.
-* **Lap.** Each extra 10 laps multiplies the odds by about `{python} orLap` (95% credible interval `{python} orLapLo` to `{python} orLapHi`). <!-- CHECK: if the interval excludes 1, keep "small but credible"; if not, change to "no credible effect". --> The effect is small but credible: risk builds slowly over a race, but lap number matters much less than which straight the car is on.
+* **Lap.** Each extra 10 laps multiplies the odds by about `{python} orLap` (95% credible interval `{python} orLapLo` to `{python} orLapHi`). The effect is small but credible: risk builds slowly over a race, but lap number matters much less than which straight the car is on.
 * **Track spread ($\sigma_{\text{event}} \approx$ `{python} sdEvent`).** The standard deviation of track baselines on the log-odds scale. This is the largest source of variation after straight length.
 * **Driver spread ($\sigma_{\text{driver}} \approx$ `{python} sdDriver`).** Smaller than the track spread: once track and straight are known, the driver (and car) changes the risk less.
 
@@ -1220,8 +1208,7 @@ bayesTestAcc = f"{testTable.filter(pl.col('model') == 'Bayesian hierarchical')['
 testTable
 ```
 
-<!-- CHECK: confirm the test accuracies are close to validation and the ordering. -->
-On the test set, the Bayesian model classifies `{python} bayesTestAcc` of straights correctly, in line with its validation accuracy, so the model is not overfit to the data used to build it. All logistic models remain close together. The confusion counts show that most errors are split between false alarms and missed superclips, with slightly more misses, which matches a cutoff just below 0.50.
+On the test set, the Bayesian model classifies `{python} bayesTestAcc` of straights correctly, in line with its validation accuracy, so the model is not overfit to the data used to build it. All logistic models remain close together. The model makes more missed superclips (2,159) than false alarms (1,600), so its errors lean toward under-predicting superclips.
 
 ```{python}
 ## Calibration: do predicted probabilities match observed rates?
@@ -1243,8 +1230,7 @@ calDf = (pl.DataFrame({'prob': bayes_test_prob, 'actual': y_test})
 )
 ```
 
-<!-- CHECK: describe any bins that sit far from the line. -->
-The points lie close to the dashed line, so a predicted probability of, for example, 70% corresponds to roughly 70% of those straights actually being flagged. Good calibration matters for our decision rule, because the loss-minimizing action depends on the probability itself, not just on its ranking.
+The points lie close to the dashed line, so a predicted probability of, for example, 30% corresponds to roughly 30% of those straights actually being flagged. The largest gaps are in the middle range (predicted 50–70%), where observed rates are about 0.1 off, but there is no consistent over- or under-prediction. Good calibration matters for our decision rule, because the loss-minimizing action depends on the probability itself, not just on its ranking.
 
 ## Decision-Theoretic Fit: Expected Loss
 
@@ -1295,7 +1281,6 @@ lossReduction = f"{1 - lossTable['loss_equal_costs'][3] / lossTable['loss_equal_
 lossTable
 ```
 
-<!-- CHECK: confirm the model has the lowest loss in both columns and the length rule is the next best. -->
 The Bayesian model has the lowest expected loss under both cost settings. A simple straight-length rule already captures much of the signal, which matches our finding that length is the dominant predictor, but the model lowers expected loss by a further `{python} lossReduction` with equal costs by also accounting for the track, driver, and lap. If a team judges missed superclips to be more costly, the same model still applies; only the cutoff changes.
 
 # Recommendations
@@ -1330,7 +1315,7 @@ yas_lengths = pd.read_parquet(OUT_DIR / 'yas_mariana_straights.parquet')
 pl.from_pandas(yas_lengths[['straight_num', 'straight_m', 'start_m']].round(0))
 ```
 
-![The five Yas Marina straights used in the case study.](Yas_Marina_Straights_Map.png){width=70%}
+![The five Yas Marina straights used in the case study.](Pictures/Yas_Marina_Straights_Map.png){width=70%}
 
 ### Before the Weekend
 
@@ -1464,8 +1449,9 @@ labelOrder = byStraight.sort('straight_m')['label'].to_list()
 )
 ```
 
-<!-- CHECK: straight numbers and which straight was the miss (the slides said straight 5; straight 2 had too few laps). -->
-Adding practice and qualifying data made the model much more certain: the average width of the 90% range fell from `{python} widthBefore` to `{python} widthAfter`. The average absolute error fell from `{python} errBefore` to `{python} errAfter`. Predictions for the long straights were close to the race result, both before and after practice. Straight 5 was a clear miss, and straight 2 had too few matched laps to judge. This is one race and three drivers, so it illustrates how the model would be used rather than proving its accuracy. It also shows why the model should be refit with each weekend's practice data: the first prediction at a new track mostly reflects straight length and the average track.
+Adding practice and qualifying data made the model much more certain: the average width of the 90% range fell from `{python} widthBefore` to `{python} widthAfter`. The average absolute error fell from `{python} errBefore` to `{python} errAfter`. The longest straight (Straight 3, 932 m) was predicted well both before and after practice, and Straight 4 improved after practice. Straight 5 (317 m) was a clear miss: predicted 27% after practice, actual 75%. Straight 1 got slightly worse after practice, and Straight 2 had too few matched laps to judge.
+
+The updated ranges are **too narrow**: for most straights, the actual race rate falls outside the 90% range. The ranges describe uncertainty in the model's average, not race-day variation such as traffic, strategy, or a short straight behaving differently in the race than in practice. Engineers should treat the updated ranges as a lower bound on the real uncertainty. This is one race and three drivers, so it illustrates how the model would be used rather than proving its accuracy. It also shows why the model should be refit with each weekend's practice data: the first prediction at a new track mostly reflects straight length and the average track.
 
 ## Recommendations
 
@@ -1482,5 +1468,7 @@ Adding practice and qualifying data made the model much more certain: the averag
 * **Races only.** Extend the data to qualifying and sprint sessions, where energy use per lap is different.
 * **More predictors.** Battery state of charge, deployment maps, tow and traffic, and braking zones before each straight would improve predictions. A team with its own energy data could add them directly.
 * **Model upgrades.** Add a team level above drivers, allow the straight-length effect to vary by track (random slopes), and run longer chains or a non-centered parameterization to improve the sampling diagnostics.
+* **Overconfident ranges after refitting.** In the Abu Dhabi case study, the updated 90% ranges were too narrow. Predicting the share of laps with race-level variation (for example, a random effect for each driver-race) would give more honest ranges.
+* **Lap effect.** Lap enters the model as a straight line, but superclipping falls late in races. A spline or lap-group term could capture this.
 * **Limited validation of the Bayesian model.** It was compared on one validation split and one test split, not fully cross-validated, because of its run time.
 * **Association, not causation.** The model shows which straights are associated with superclipping; it does not show how much a change in energy strategy would reduce it.
