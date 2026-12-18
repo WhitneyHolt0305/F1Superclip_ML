@@ -1,0 +1,41 @@
+{
+  "mean": {
+    "straight_m": 529.2310949461348,
+    "lap": 29.414010659325143
+  },
+  "sd": {
+    "straight_m": 320.9367713935729,
+    "lap": 17.42332429059516
+  },
+  "rows": 113328,
+  "tracks": [
+    "Austin",
+    "Baku",
+    "Catalunya",
+    "Hungaroring",
+    "Interlagos",
+    "Kuala Lumpur",
+    "Las Vegas",
+    "Lusail",
+    "Madring",
+    "Melbourne",
+    "Mexico City",
+    "Miami",
+    "Monte Carlo",
+    "Montreal",
+    "Monza",
+    "Shanghai",
+    "Silverstone",
+    "Singapore",
+    "Spa-Francorchamps",
+    "Spielberg",
+    "Suzuka",
+    "Yas Marina Circuit",
+    "Zandvoort"
+  ],
+  "sessions": [
+    "Race"
+  ],
+  "fitted": "20261217-1922",
+  "quick": false
+}

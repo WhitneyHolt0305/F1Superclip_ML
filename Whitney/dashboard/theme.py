@@ -28,7 +28,7 @@ RISK_SCALE = [
     [1.00, "#ff2b1c"],
 ]
 NOT_STRAIGHT = "#44444c"  # corners on the track map
-MUTED = "#55555e"         # "everyone else" dots and bars
+MUTED = "#6b6b75"         # "rest of the field" dots and bars
 
 # --- Two-driver comparison (validated colorblind-safe pair) -----------------
 DRIVER_A = "#338ced"     # blue  = your driver
@@ -52,9 +52,17 @@ BEFORE = "#7a7a82"       # gray: the guess with no track data
 AFTER = RISK             # red: the guess after qualifying
 ACTUAL = TEXT            # white: what really happened
 
-# --- Conditions (kept away from red, which means superclip risk) ------------
-TRACK_TEMP = "#d9d9de"   # light gray
-AIR_TEMP = DRIVER_A      # blue
+# --- Conditions: grays only (blue = your driver, red = risk) ----------------
+TRACK_TEMP = "#e6e6ea"   # near white
+AIR_TEMP = "#8a8a93"     # mid gray
+
+# --- THE COLOR RULE (shown as a key on the page) ------------------------------
+COLOR_KEY = [
+    (F1_RED, "Superclip risk"),
+    (DRIVER_A, "Your driver"),
+    (DRIVER_B, "Comparison driver"),
+    (MUTED, "Rest of the field"),
+]
 
 
 def register_template():
@@ -63,13 +71,13 @@ def register_template():
     t.layout = go.Layout(
         paper_bgcolor=SURFACE,
         plot_bgcolor=SURFACE,
-        font=dict(family=FONT, color=TEXT, size=13),
-        title=dict(font=dict(size=16, color=TEXT), x=0.015, xanchor="left"),
+        font=dict(family=FONT, color=TEXT, size=15),
+        title=dict(font=dict(size=18, color=TEXT), x=0.015, xanchor="left"),
         xaxis=dict(automargin=True, gridcolor=GRID, linecolor=AXIS, zeroline=False,
-                   tickfont=dict(color=TEXT_2), title=dict(font=dict(color=TEXT_2))),
+                   tickfont=dict(color=TEXT_2, size=14), title=dict(font=dict(color=TEXT_2, size=15))),
         yaxis=dict(automargin=True, gridcolor=GRID, linecolor=AXIS, zeroline=False,
-                   tickfont=dict(color=TEXT_2), title=dict(font=dict(color=TEXT_2))),
-        legend=dict(font=dict(color=TEXT_2), bgcolor="rgba(0,0,0,0)",
+                   tickfont=dict(color=TEXT_2, size=14), title=dict(font=dict(color=TEXT_2, size=15))),
+        legend=dict(font=dict(color=TEXT_2, size=14), bgcolor="rgba(0,0,0,0)",
                     orientation="h", yanchor="bottom", y=1.01, x=0),
         hoverlabel=dict(bgcolor="#24242a", bordercolor=AXIS,
                         font=dict(family=FONT, color=TEXT)),

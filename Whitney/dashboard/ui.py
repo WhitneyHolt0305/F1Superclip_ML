@@ -38,6 +38,7 @@ def inject_css():
   @import url('https://fonts.googleapis.com/css2?family=Titillium+Web:wght@400;600;700&display=swap');
   html, body, [class*="css"], .stMarkdown, .stTabs, button, input {{
       font-family: 'Titillium Web', system-ui, sans-serif !important; }}
+  .stMarkdown p, .stMarkdown li {{ font-size:1.08rem; }}
   .block-container {{ padding-top: 3.2rem; padding-bottom: 2rem; max-width: 1400px; }}
 
   /* header */
@@ -50,21 +51,21 @@ def inject_css():
   /* KPI cards */
   .kpi {{ background:linear-gradient(180deg,#1c1c22 0%,{T.SURFACE} 100%);
          border:1px solid {T.BORDER}; border-radius:14px; padding:16px 18px 14px 18px;
-         height:100%; min-height:172px; display:flex; flex-direction:column; gap:6px; }}
+         height:100%; min-height:190px; display:flex; flex-direction:column; gap:6px; }}
   .kpi.lead {{ border-top:3px solid {T.F1_RED}; }}
   .kpi-top {{ display:flex; align-items:center; gap:10px; }}
   .kpi-icon {{ width:36px; height:36px; border-radius:50%; display:grid; place-items:center;
               flex-shrink:0; }}
-  .kpi-label {{ color:{T.TEXT_2}; font-size:.74rem; font-weight:600; letter-spacing:.09em;
+  .kpi-label {{ color:{T.TEXT_2}; font-size:.82rem; font-weight:600; letter-spacing:.09em;
                text-transform:uppercase; }}
   .kpi-row {{ display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }}
-  .kpi-value {{ color:{T.TEXT}; font-size:2.1rem; font-weight:700; line-height:1.05; }}
+  .kpi-value {{ color:{T.TEXT}; font-size:2.3rem; font-weight:700; line-height:1.05; }}
   .kpi-unit {{ color:{T.TEXT_2}; font-size:1rem; font-weight:600; }}
   .pill {{ font-size:.78rem; font-weight:700; padding:2px 9px; border-radius:999px; white-space:nowrap; }}
   .pill.good {{ color:{T.GOOD}; background:rgba(47,191,113,.14); }}
   .pill.bad {{ color:#ff5a4f; background:rgba(225,6,0,.16); }}
   .pill.neutral {{ color:{T.TEXT_2}; background:rgba(255,255,255,.07); }}
-  .kpi-foot {{ margin-top:auto; color:{T.TEXT_2}; font-size:.8rem; }}
+  .kpi-foot {{ margin-top:auto; color:{T.TEXT_2}; font-size:.9rem; }}
   .segs {{ display:flex; gap:4px; margin-bottom:5px; }}
   .seg {{ flex:1; height:8px; border-radius:2px; background:#33333b; }}
   .seg.on {{ background:{T.F1_RED}; }}
@@ -76,8 +77,56 @@ def inject_css():
               border-radius:6px; margin:.4rem 0 1rem 0; }}
   .section-note {{ color:{T.TEXT_2}; margin:.2rem 0 .6rem 0; }}
 
+  /* audience / purpose strip */
+  .who {{ display:grid; grid-template-columns: 1.1fr 1.4fr 1.5fr; gap:12px; margin:.2rem 0 .9rem 0; }}
+  .who > div {{ background:{T.SURFACE}; border:1px solid {T.BORDER}; border-radius:10px; padding:10px 14px; }}
+  .who b {{ display:block; color:{T.TEXT_2}; font-size:.75rem; letter-spacing:.1em; text-transform:uppercase;
+           margin-bottom:2px; }}
+  .who span {{ color:{T.TEXT}; font-size:1rem; line-height:1.35; }}
+  .key {{ display:flex; gap:18px; flex-wrap:wrap; color:{T.TEXT_2}; font-size:.9rem; margin:.1rem 0 1rem 0; }}
+  .key i {{ display:inline-block; width:11px; height:11px; border-radius:50%; margin-right:6px;
+           vertical-align:-1px; }}
+
+  /* section header: a question, then the answer in one line */
+  .sec {{ margin:1.2rem 0 .5rem 0; }}
+  .sec .step {{ color:{T.F1_RED}; font-weight:700; font-size:.78rem; letter-spacing:.12em; }}
+  .sec h3 {{ margin:.05rem 0 .15rem 0 !important; padding:0 !important; font-size:1.45rem !important;
+            font-weight:700 !important; color:{T.TEXT} !important; }}
+  .sec p {{ color:{T.TEXT_2}; margin:0; font-size:1.05rem; }}
+
+  /* energy plan (div grid, so Streamlit's table styles don't apply) */
+  .plan-head, .plan-row {{ display:grid; grid-template-columns: 1fr 1.6fr 1.7fr; gap:14px;
+                           align-items:center; }}
+  .plan-head {{ color:{T.TEXT_2}; font-size:.76rem; letter-spacing:.09em; text-transform:uppercase;
+               font-weight:600; padding:0 14px 4px 14px; }}
+  .plan-row {{ background:{T.SURFACE}; border:1px solid {T.BORDER}; border-radius:10px;
+              padding:11px 14px; margin-bottom:8px; }}
+  .plan-row.protect {{ border-left:4px solid {T.F1_RED}; }}
+  .plan-row .sid {{ font-size:1.25rem; font-weight:700; color:{T.TEXT}; line-height:1.1; }}
+  .plan-row .len {{ font-size:.85rem; color:{T.TEXT_2}; }}
+  .plan-row .pct {{ font-size:1.1rem; font-weight:700; color:{T.TEXT}; }}
+  .plan-row .rng {{ font-size:.85rem; color:{T.TEXT_2}; margin-left:6px; }}
+  .plan-row .what {{ font-size:.88rem; color:{T.TEXT_2}; margin-top:4px; line-height:1.3; }}
+  .chip {{ font-weight:700; font-size:.82rem; padding:3px 10px; border-radius:999px; white-space:nowrap; }}
+  .chip.protect {{ color:#fff; background:{T.F1_RED}; }}
+  .chip.watch {{ color:{T.TEXT}; background:#33333b; border:1px solid {T.F1_RED}; }}
+  .chip.free {{ color:{T.TEXT_2}; background:#2a2a31; }}
+  .minibar {{ width:100%; height:8px; background:#33333b; border-radius:4px; overflow:hidden;
+             margin-top:5px; }}
+  .minibar span {{ display:block; height:100%; background:{T.F1_RED}; border-radius:4px; }}
+
+  /* takeaway cards */
+  .tk {{ background:{T.SURFACE}; border:1px solid {T.BORDER}; border-left:4px solid {T.F1_RED};
+        border-radius:10px; padding:14px 16px; height:100%; }}
+  .tk .n {{ color:{T.F1_RED}; font-weight:700; font-size:.8rem; letter-spacing:.12em; }}
+  .tk h4 {{ margin:.15rem 0 .35rem 0 !important; padding:0 !important; font-size:1.2rem !important;
+           color:{T.TEXT} !important; }}
+  .tk p {{ color:{T.TEXT_2}; margin:0; font-size:1rem; line-height:1.45; }}
+  .tk p b {{ color:{T.TEXT}; }}
+
   /* tabs: flat, red underline */
   .stTabs [data-baseweb="tab"] {{ font-weight:600; letter-spacing:.02em; }}
+  .stTabs [data-baseweb="tab"] p {{ font-size:1.02rem; }}
   [data-testid="stSidebar"] {{ border-right:1px solid {T.BORDER}; }}
 </style>
 """, unsafe_allow_html=True)
@@ -121,3 +170,52 @@ def kpi_card(label, value, icon="flag", tint="gray", unit="", badge="", foot="",
   <div class='kpi-row'><span class='kpi-value'>{value}</span>{unit_html}{badge}</div>
   <div class='kpi-foot'>{foot}{caption}</div>
 </div>""", unsafe_allow_html=True)
+
+
+def audience_strip(who: str, problem: str, how: str):
+    """Who this is for, the problem it solves, and how to use it (always on screen)."""
+    st.markdown(f"<div class='who'><div><b>Built for</b><span>{who}</span></div>"
+                f"<div><b>The problem</b><span>{problem}</span></div>"
+                f"<div><b>How to use it</b><span>{how}</span></div></div>",
+                unsafe_allow_html=True)
+
+
+def color_key():
+    items = "".join(f"<span><i style='background:{c}'></i>{label}</span>" for c, label in T.COLOR_KEY)
+    st.markdown(f"<div class='key'><span style='font-weight:600'>Color key:</span>{items}</div>",
+                unsafe_allow_html=True)
+
+
+def section(step: str, question: str, answer: str):
+    """Same header on every tab: STEP label, the question, the one-line answer."""
+    st.markdown(f"<div class='sec'><div class='step'>{step}</div><h3>{question}</h3>"
+                f"<p>{answer}</p></div>", unsafe_allow_html=True)
+
+
+ACTION_TEXT = {
+    "protect": ("Protect", "Harvest energy in the corners before it"),
+    "watch": ("Watch", "Keep some charge in reserve"),
+    "free": ("Deploy freely", "Battery should last. Use it to attack or defend"),
+}
+
+
+def plan_table(rows: list[dict]):
+    """rows: straight, length, chance, low, high, action ('protect'/'watch'/'free')."""
+    html = ("<div class='plan-head'><div>Straight</div><div>Superclip chance</div>"
+            "<div>Plan</div></div>")
+    for r in rows:
+        label, what = ACTION_TEXT[r["action"]]
+        length = f"{r['length']:,.0f} m" if r.get("length") else ""
+        html += (f"<div class='plan-row {r['action']}'>"
+                 f"<div><div class='sid'>{r['straight']}</div><div class='len'>{length}</div></div>"
+                 f"<div><span class='pct'>{r['chance']:.0%}</span>"
+                 f"<span class='rng'>range {r['low']:.0%}–{r['high']:.0%}</span>"
+                 f"<div class='minibar'><span style='width:{r['chance'] * 100:.0f}%'></span></div></div>"
+                 f"<div><span class='chip {r['action']}'>{label}</span>"
+                 f"<div class='what'>{what}</div></div></div>")
+    st.markdown(html, unsafe_allow_html=True)
+
+
+def takeaway_card(n: str, title: str, text: str):
+    st.markdown(f"<div class='tk'><div class='n'>{n}</div><h4>{title}</h4><p>{text}</p></div>",
+                unsafe_allow_html=True)

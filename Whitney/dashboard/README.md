@@ -50,7 +50,21 @@ low (superclip) at a track, and what else should the energy plan consider?
 | `theme.py` | Colors and chart style in one place |
 | `ui.py` | Page styling, header and KPI cards |
 | `analysis.py` | Driver and team summaries (same superclip rule as the model) |
+| `forecast.py` | Runs the saved Bayesian model live for the whole grid at any track |
+| `update_model.py` | Pulls new races + this weekend's sessions, re-fits the model, saves a "Latest update" |
 | `build_from_model.py` | Turns the model's saved output into the dashboard's CSVs |
 | `loaders.py` | Loads the CSVs; makes demo data if a file is missing |
 | `fetch_openf1.py` | Pulls OpenF1 data into the CSVs |
 | `.streamlit/config.toml` | Dark theme |
+
+## Race-weekend workflow
+
+1. After qualifying, from the `dashboard` folder:
+
+   ```bash
+   uv run python update_model.py --weekend "Yas Marina"
+   ```
+
+   (add `--quick` for a faster fit, or `--years 2026 2027` to learn from two seasons)
+2. Refresh the dashboard. Pick **Latest update** under *Model version*.
+3. The forecast for the whole grid runs live from that fit.

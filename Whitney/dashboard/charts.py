@@ -28,11 +28,7 @@ def track_map(tm: pd.DataFrame, by_straight: pd.DataFrame) -> go.Figure:
     st = tm.dropna(subset=["straight_id"]).merge(by_straight, on="straight_id", how="left")
     fig.add_trace(go.Scatter(
         x=st.x, y=st.y, mode="markers",
-        marker=dict(size=9, color=st.prob_mean, colorscale=T.RISK_SCALE,
-                    cmin=0, cmax=1,
-                    colorbar=dict(title=dict(text="Superclip<br>chance", font=dict(color=T.TEXT_2)),
-                                  tickformat=".0%", thickness=10, len=0.6,
-                                  tickfont=dict(color=T.TEXT_2), outlinewidth=0)),
+        marker=dict(size=10, color=st.prob_mean, colorscale=T.RISK_SCALE, cmin=0, cmax=1),
         customdata=st[["straight_id", "prob_mean"]],
         hovertemplate="<b>%{customdata[0]}</b><br>Superclip chance: %{customdata[1]:.0%}<extra></extra>",
         showlegend=False,
@@ -54,7 +50,8 @@ def track_map(tm: pd.DataFrame, by_straight: pd.DataFrame) -> go.Figure:
 
     fig.update_xaxes(visible=False)
     fig.update_yaxes(visible=False, scaleanchor="x", scaleratio=1)
-    fig.update_layout(height=460, title="Superclip chance on each straight")
+    fig.update_layout(height=470, title="Superclip chance on each straight",
+                      margin=dict(l=10, r=10, t=60, b=10))
     return fig
 
 
@@ -264,7 +261,7 @@ def model_check(df: pd.DataFrame) -> go.Figure:
                       y0=r.straight_id, y1=r.straight_id,
                       line=dict(color=T.GRID, width=2))
     for col, name, color, symbol in [
-        ("prob_before", "Before: no track data", T.BEFORE, "circle"),
+        ("prob_before", "Before: no track data", T.BEFORE, "circle-open"),
         ("prob_after", "After qualifying", T.AFTER, "circle"),
         ("actual_rate", "Actual race", T.ACTUAL, "diamond"),
     ]:
@@ -299,7 +296,7 @@ def team_superclip(df: pd.DataFrame, highlight: str, compare: str | None) -> go.
     positions = ["top center" if r > 1 else "bottom center" for r in rank]
     fig.add_trace(go.Scatter(
         x=df.clip_m, y=df.team, mode="markers+text", text=df.driver,
-        textposition=positions, textfont=dict(size=10, color=T.TEXT_2),
+        textposition=positions, textfont=dict(size=12, color=T.TEXT_2),
         marker=dict(size=sizes, color=colors, line=dict(color=T.SURFACE, width=2)),
         hovertemplate="<b>%{text}</b> · %{y}<br>%{x:.0f} m superclipping<extra></extra>",
         showlegend=False,
@@ -309,7 +306,7 @@ def team_superclip(df: pd.DataFrame, highlight: str, compare: str | None) -> go.
                      range=[-0.06 * hi, 1.08 * hi])
     fig.update_yaxes(categoryorder="array", categoryarray=order, showgrid=False)
     fig.update_layout(height=max(380, 34 * len(order) + 110),
-                      title="Superclipping by team (each dot = one driver)")
+                      title="Superclipping by team (one dot per driver)")
     return fig
 
 
@@ -336,7 +333,7 @@ def clip_vs_speed(df: pd.DataFrame, highlight: str, compare: str | None) -> go.F
     fig.update_xaxes(title="Metres spent superclipping on the fastest lap",
                      range=[-0.06 * hi, 1.1 * hi])
     fig.update_yaxes(title="Best speed-trap reading (km/h)")
-    fig.update_layout(height=420, title="Superclipping vs. top speed (each dot = one driver)")
+    fig.update_layout(height=420, title="Superclipping vs. top speed (one dot per driver)")
     return fig
 
 
@@ -346,7 +343,7 @@ def clip_vs_speed(df: pd.DataFrame, highlight: str, compare: str | None) -> go.F
 def team_pace(df: pd.DataFrame, highlight_team: str | None) -> go.Figure:
     """df = team, median, q25, q75, gap_s (already sorted fastest first)."""
     d = df.iloc[::-1]                                    # fastest at top
-    colors = [T.DRIVER_A if t == highlight_team else "#c9c9d1" for t in d.team]
+    colors = [T.DRIVER_A if t == highlight_team else T.MUTED for t in d.team]
     fig = go.Figure(go.Scatter(
         x=d["median"], y=d.team, mode="markers",
         marker=dict(size=12, color=colors, line=dict(color=T.SURFACE, width=2)),
@@ -360,4 +357,85 @@ def team_pace(df: pd.DataFrame, highlight_team: str | None) -> go.Figure:
     fig.update_xaxes(title="Typical race lap (s) · dot = median, line = middle half of laps")
     fig.update_yaxes(showgrid=False)
     fig.update_layout(height=max(380, 34 * len(d) + 110), title="Race pace by team")
+    return fig
+
+
+def _straight_order(ids) -> list:
+    return sorted(set(ids), key=lambda s: int(str(s).lstrip("S")) if str(s).lstrip("S").isdigit() else 0)
+
+
+# -----------------------------------------------------------------------------
+# 13. Drivers side by side on every straight (replaces the forecast heatmap)
+# -----------------------------------------------------------------------------
+def driver_compare(df: pd.DataFrame, highlight: str, compare: str | None) -> go.Figure:
+    """df = driver, straight_id, prob_mean, prob_low, prob_high (one track, whole grid).
+    One row per straight: gray band = where the whole field sits, gray ticks = each other
+    driver, blue/amber dot + line = your driver / comparison driver with the 90% range."""
+    order = _straight_order(df.straight_id)[::-1]            # S1 at the top
+    ypos = {s: i for i, s in enumerate(order)}
+    fig = go.Figure()
+
+    # field band (min to max of the grid) + one tick per other driver
+    band = df.groupby("straight_id")["prob_mean"].agg(["min", "max", "median"]).reindex(order)
+    for s, r in band.iterrows():
+        fig.add_shape(type="line", x0=r["min"], x1=r["max"], y0=ypos[s], y1=ypos[s],
+                      line=dict(color="#3a3a42", width=14), layer="below")
+    others = df[~df.driver.isin([highlight, compare])]
+    fig.add_trace(go.Scatter(
+        x=others.prob_mean, y=[ypos[s] for s in others.straight_id], mode="markers",
+        name="Rest of the field", marker=dict(symbol="line-ns-open", size=14, color=T.MUTED,
+                                              line=dict(width=2, color=T.MUTED)),
+        customdata=others[["driver", "straight_id"]],
+        hovertemplate="<b>%{customdata[0]}</b> on %{customdata[1]}: %{x:.0%}<extra></extra>",
+    ))
+
+    # chosen drivers, nudged just above / below the band so both stay readable
+    for drv, color, nudge in [(highlight, T.DRIVER_A, 0.2), (compare, T.DRIVER_B, -0.2)]:
+        g = df[df.driver == drv]
+        if not drv or g.empty:
+            continue
+        fig.add_trace(go.Scatter(
+            x=g.prob_mean, y=[ypos[s] + nudge for s in g.straight_id], mode="markers", name=drv,
+            marker=dict(size=13, color=color, line=dict(color=T.SURFACE, width=1.5)),
+            error_x=dict(type="data", symmetric=False, array=g.prob_high - g.prob_mean,
+                         arrayminus=g.prob_mean - g.prob_low, color=color, thickness=2, width=0),
+            customdata=g[["straight_id", "prob_low", "prob_high"]],
+            hovertemplate=(f"<b>{drv}</b> on %{{customdata[0]}}<br>Most likely %{{x:.0%}}"
+                           "<br>Range %{customdata[1]:.0%}–%{customdata[2]:.0%}<extra></extra>"),
+        ))
+    fig.add_vline(x=0.5, line=dict(color=T.AXIS, dash="dot", width=1))
+    fig.update_xaxes(title="Chance of superclipping (band = whole grid, dot = your driver)", **PCT)
+    fig.update_yaxes(tickvals=list(range(len(order))), ticktext=order, showgrid=False,
+                     range=[-0.6, len(order) - 0.4])
+    fig.update_layout(height=max(340, 80 * len(order) + 130),
+                      title="Your driver vs. the whole grid, straight by straight")
+    return fig
+
+
+# -----------------------------------------------------------------------------
+# 14. Field vs. your driver on each straight (replaces the observed heatmap)
+# -----------------------------------------------------------------------------
+def field_by_straight(df: pd.DataFrame, highlight: str, compare: str | None) -> go.Figure:
+    """df = driver, straight_id, share. Gray bar = field average, dots = chosen drivers."""
+    order = _straight_order(df.straight_id)
+    avg = df.groupby("straight_id")["share"].mean().reindex(order)
+    fig = go.Figure(go.Bar(
+        x=order, y=avg.values, name="Field average", marker=dict(color=T.MUTED),
+        hovertemplate="<b>%{x}</b><br>Field average: %{y:.0%}<extra></extra>",
+    ))
+    for drv, color in [(highlight, T.DRIVER_A), (compare, T.DRIVER_B)]:
+        if not drv:
+            continue
+        g = df[df.driver == drv].set_index("straight_id").reindex(order)
+        fig.add_trace(go.Scatter(
+            x=order, y=g["share"], mode="markers", name=drv,
+            marker=dict(size=15, color=color, symbol="diamond", line=dict(color=T.SURFACE, width=2)),
+            hovertemplate=f"<b>{drv}</b> on %{{x}}: %{{y:.0%}}<extra></extra>",
+        ))
+    top = max(0.1, float(np.nanmax([avg.max(), df["share"].max()])) * 1.15)
+    fig.update_yaxes(title="Share of the straight spent superclipping", tickformat=".0%",
+                     range=[0, top])
+    fig.update_xaxes(title=None, showgrid=False)
+    fig.update_layout(height=400, bargap=0.45,
+                      title="Superclipping on each straight: field average vs. your driver")
     return fig
